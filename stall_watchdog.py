@@ -1,7 +1,7 @@
 """Box-worker stall watchdog (Thomas, Nov 11 2026).
 
 If a pickup writes no heartbeat/progress for AMY_WORKER_STALL_SECONDS
-(default 20 minutes), the supervisor kills the hung worker, releases the
+(default 30 minutes), the supervisor kills the hung worker, releases the
 worker-held TAO lock, requeues every claimed job that was never submitted
 (ledger is the source of truth; submitted jobs are never resubmitted and
 are finished with emails instead), records the event, and starts a catch-up
@@ -26,7 +26,21 @@ from urllib.parse import quote
 log = logging.getLogger("stall_watchdog")
 
 STALL_PREFIX = "STALL_RESTART"
-STALL_SECONDS = int(os.environ.get("AMY_WORKER_STALL_SECONDS", "1200"))
+def stall_limit(env=None):
+    """Seconds with no pickup progress before the supervisor restarts the worker.
+
+    AMY_WORKER_STALL_SECONDS overrides the default (1800, 30 minutes). Invalid
+    or non-positive values fall back to 1800 so a typo cannot disable the cap.
+    """
+    raw = (os.environ if env is None else env).get("AMY_WORKER_STALL_SECONDS", "1800")
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = 1800
+    return value if value > 0 else 1800
+
+
+STALL_SECONDS = stall_limit()
 POLL_SECONDS = float(os.environ.get("AMY_WORKER_STALL_POLL", "15"))
 HEARTBEAT_NAME = "run_heartbeat.json"
 EVENTS_NAME = "stall_events.jsonl"
@@ -170,13 +184,19 @@ def request_catch_up(directory):
 
 
 def record_stall(directory, *, slot, duration, requeued, clock=time.time, logger=None, recovery=None,
-                 chrome_ok=None):
-    """Write the STALL_RESTART log line and append one JSONL event."""
+                 chrome_ok=None, stalled_for=None):
+    """Write the STALL_RESTART log line and append one JSONL event.
+
+    `duration` is the pickup's total run time (now - started_at). `stalled_for`
+    is seconds since last_progress, which is what the 30-minute cap measures.
+    """
     logger = logger or log
     ids = list(requeued or [])
     logger.warning(
-        "%s slot=%s duration=%ss requeued=%s",
-        STALL_PREFIX, slot or "unknown", int(duration), ",".join(ids) or "none",
+        "%s slot=%s duration=%ss stalled_for=%ss requeued=%s",
+        STALL_PREFIX, slot or "unknown", int(duration),
+        int(stalled_for) if stalled_for is not None else int(duration),
+        ",".join(ids) or "none",
     )
     directory = work_dir(directory)
     directory.mkdir(parents=True, exist_ok=True)
@@ -187,6 +207,8 @@ def record_stall(directory, *, slot, duration, requeued, clock=time.time, logger
         "duration": int(duration),
         "requeued": ids,
     }
+    if stalled_for is not None:
+        event["stalled_for"] = int(stalled_for)
     # Extra detail for the in-worker audit (worker_monitor.unrecovered_stalls).
     for key in ("finished", "uncertain", "left_manual"):
         if (recovery or {}).get(key):
@@ -368,7 +390,10 @@ def handle_stall(proc, directory, api, ledger, *, clock=time.time, worker=None, 
     hb = read_heartbeat(directory) or {}
     slot = hb.get("slot")
     started = hb.get("started_at")
-    duration = (clock() - started) if started else 0
+    last = hb.get("last_progress") or started
+    now = clock()
+    duration = (now - started) if started else 0
+    stalled_for = (now - float(last)) if last else duration
     stop_process(proc, wait=0 if sleep is not time.sleep else 10, sleep=sleep)
     recovery = {"requeued": [], "finished": [], "uncertain": [], "left_manual": []}
     try:
@@ -387,7 +412,7 @@ def handle_stall(proc, directory, api, ledger, *, clock=time.time, worker=None, 
         log.exception("stall chrome restart failed")
         chrome_ok = False if os.environ.get("AMY_BROWSER_LAUNCH", "").lower() == "plain" else None
     record_stall(directory, slot=slot, duration=duration, requeued=recovery.get("requeued") or [], clock=clock,
-                 recovery=recovery, chrome_ok=chrome_ok)
+                 recovery=recovery, chrome_ok=chrome_ok, stalled_for=stalled_for)
     request_catch_up(directory)
     end_run(directory)
     return recovery

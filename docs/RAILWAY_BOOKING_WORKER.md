@@ -57,8 +57,8 @@ Unexpected errors -> uncertain if a submit had started, else manual. Never a ret
 
 ## Stall watchdog (box supervisor)
 
-If a pickup writes no heartbeat or ledger progress for 20 minutes
-(`AMY_WORKER_STALL_SECONDS`, default 1200), `stall_watchdog.py --supervise`
+If a pickup writes no heartbeat or ledger progress for 30 minutes
+(`AMY_WORKER_STALL_SECONDS`, default 1800), `stall_watchdog.py --supervise`
 kills the hung worker, releases a *worker-held* TAO lock, requeues claimed
 jobs that were never submitted, finishes emails for jobs the ledger already
 shows as booked (and never resubmits them), logs a `STALL_RESTART` line, and

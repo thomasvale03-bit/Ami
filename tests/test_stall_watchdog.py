@@ -1,4 +1,4 @@
-"""Stall watchdog: 20 minutes with no progress restarts the run; ledger is honored."""
+"""Stall watchdog: 30 minutes with no progress restarts the run; ledger is honored."""
 from datetime import datetime
 import json
 import socket
@@ -109,17 +109,19 @@ def test_stall_event_log_and_catch_up_file(tmp_path, caplog):
     d = tmp_path / 'w'
     sw.start_run(d, '2026-11-11T18', clock=lambda: NOW)
     event = sw.record_stall(d, slot='2026-11-11T18', duration=18000,
-                            requeued=['abc', 'def'], clock=lambda: NOW + 18000)
+                            requeued=['abc', 'def'], clock=lambda: NOW + 18000,
+                            stalled_for=1800)
     sw.request_catch_up(d)
     lines = (d / 'stall_events.jsonl').read_text().strip().splitlines()
     assert len(lines) == 1
     row = json.loads(lines[0])
     assert row['slot'] == '2026-11-11T18' and row['duration'] == 18000
+    assert row['stalled_for'] == 1800
     assert row['requeued'] == ['abc', 'def']
     assert row['ts'].endswith('-07:00') or '-07:00' in row['ts']
     assert (d / 'run_now').exists()
     assert event['requeued'] == ['abc', 'def']
-    assert any('STALL_RESTART slot=2026-11-11T18 duration=18000s requeued=abc,def' in r.message
+    assert any('STALL_RESTART slot=2026-11-11T18 duration=18000s stalled_for=1800s requeued=abc,def' in r.message
                for r in caplog.records)
 
 
@@ -173,6 +175,7 @@ def test_handle_stall_kills_requeues_and_requests_catch_up(tmp_path):
     assert (d / 'run_now').exists()
     row = json.loads((d / 'stall_events.jsonl').read_text().strip())
     assert row['slot'] == '2026-11-11T18' and job['ref'] in row['requeued']
+    assert row['duration'] == 1800 and row['stalled_for'] == 1800
     assert sw.read_heartbeat(d)['status'] == 'idle'
 
 
@@ -212,3 +215,49 @@ def test_supervise_restarts_immediately_on_stall(tmp_path):
     assert len(started) == 2
     assert recovered
     assert rc == 0
+
+def test_default_stall_limit_is_30_minutes():
+    assert sw.stall_limit({}) == 1800
+    assert sw.stall_limit() >= 1  # import-time env, if any, is still a positive cap
+
+
+def test_stall_limit_reads_env_and_rejects_invalid_values():
+    assert sw.stall_limit({'AMY_WORKER_STALL_SECONDS': '900'}) == 900
+    assert sw.stall_limit({'AMY_WORKER_STALL_SECONDS': '0'}) == 1800
+    assert sw.stall_limit({'AMY_WORKER_STALL_SECONDS': '-5'}) == 1800
+    assert sw.stall_limit({'AMY_WORKER_STALL_SECONDS': 'nope'}) == 1800
+    assert sw.stall_limit({'AMY_WORKER_STALL_SECONDS': ''}) == 1800
+
+
+def test_no_progress_for_30_minutes_is_a_stall_by_default(tmp_path):
+    d = tmp_path / 'w'
+    sw.start_run(d, '2026-11-11T18', clock=lambda: NOW)
+    assert sw.is_stalled(d, now=NOW + 1799, stall_seconds=1800) is False
+    assert sw.is_stalled(d, now=NOW + 1800, stall_seconds=1800) is True
+    # A long healthy run that progressed 10 minutes ago is not a stall.
+    sw.mark_progress(d, 'job1', clock=lambda: NOW + 5400)
+    assert sw.is_stalled(d, now=NOW + 6000, stall_seconds=1800) is False
+    assert sw.is_stalled(d, now=NOW + 7200, stall_seconds=1800) is True
+
+
+def test_clock_jump_after_box_pause_is_a_stall(tmp_path):
+    """If the box is frozen, the supervisor cannot poll; when wall time jumps
+    two hours with no progress, the next check must restart immediately."""
+    d = tmp_path / 'w'
+    sw.start_run(d, '2026-11-28T10', clock=lambda: NOW)
+    sw.mark_progress(d, 'job1', clock=lambda: NOW + 180)
+    assert sw.is_stalled(d, now=NOW + 7212, stall_seconds=1800) is True
+
+
+def test_handle_stall_records_time_since_progress_not_just_run_length(tmp_path):
+    s, api, ledger = _api(tmp_path)
+    job = _claim(s, api)
+    d = tmp_path / 'w'
+    sw.start_run(d, '2026-11-28T10', clock=lambda: NOW)
+    sw.mark_progress(d, job['ref'], clock=lambda: NOW + 600)
+    proc = FakeProc()
+    sw.handle_stall(proc, d, api, ledger, clock=lambda: NOW + 2400, sleep=lambda s: None)
+    row = json.loads((d / 'stall_events.jsonl').read_text().strip())
+    assert row['duration'] == 2400
+    assert row['stalled_for'] == 1800
+    assert job['ref'] in row['requeued']
