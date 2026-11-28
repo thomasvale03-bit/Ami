@@ -230,12 +230,22 @@ def scottsdale_door_list_query(q_term):
     also applies the SENT label. A bare ``-in:sent`` therefore drops them
     and the list goes out as "Posh shows 0 orders". Keep ``-in:sent`` for
     other mail (confirmations, prior door lists) and always include
-    ``NEW POSH SIGNUP`` messages, including Sent. Callers still dedupe
-    parsed orders by Posh order number.
+    ``NEW POSH SIGNUP`` messages, including Sent. The same goes for website
+    form notices (``New guest list request submission``): the intake inbox's
+    own copy carries the SENT label too, so Scottsdale website sign-ups
+    (e.g. a Riot House request with no Posh order) were dropped. Callers
+    still dedupe parsed orders by Posh order number (else email + date).
+
+    The caller lists with ``includeSpamTrash`` (see door_list_message_refs):
+    older signup mail gets moved to Trash a few days after it arrives and a
+    default Gmail search skips Trash, so sign-ups made earlier in the week
+    vanished from the list. Spam stays excluded here.
     """
     return (
-        f'(({q_term}) newer_than:14d -in:sent) '
-        f'OR (subject:"NEW POSH SIGNUP" ({q_term}) newer_than:14d)'
+        f'((({q_term}) newer_than:14d -in:sent) '
+        f'OR (subject:"NEW POSH SIGNUP" ({q_term}) newer_than:14d) '
+        f'OR (subject:"New guest list request submission" ({q_term}) newer_than:14d)) '
+        f'-in:spam'
     )
 
 
@@ -251,7 +261,8 @@ def door_list_message_refs(service, query, cap=None, stats=None):
     cap = DOOR_LIST_MAX_MESSAGES if cap is None else cap
     refs, token, pages = [], None, 0
     while True:
-        kwargs = {"userId": "me", "q": query, "maxResults": min(DOOR_LIST_PAGE_SIZE, max(1, cap - len(refs)))}
+        kwargs = {"userId": "me", "q": query, "maxResults": min(DOOR_LIST_PAGE_SIZE, max(1, cap - len(refs))),
+                  "includeSpamTrash": True}
         if token:
             kwargs["pageToken"] = token
         resp = service.users().messages().list(**kwargs).execute()
@@ -330,7 +341,14 @@ def collect_scottsdale_door_orders(service, venue, tonight, cutoff=None, stats=N
             "men": m,
             "ticket": ticket,
             "order_number": order_no,
+            "night": sd,
         })
+    # A guest who bought on Posh and also filled in the website form is one
+    # party: keep the Posh order, drop the website copy for the same email+night.
+    posh_keys = {f"{o['email']}:{o['night']}" for o in orders if o["order_number"]}
+    orders = [o for o in orders if o["order_number"] or f"{o['email']}:{o['night']}" not in posh_keys]
+    for o in orders:
+        o.pop("night", None)
     return orders
 
 

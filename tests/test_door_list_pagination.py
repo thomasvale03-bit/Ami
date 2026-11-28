@@ -27,7 +27,7 @@ class FakeGmail:
     def messages(self):
         return self
 
-    def list(self, userId, q, maxResults=100, pageToken=None):
+    def list(self, userId, q, maxResults=100, pageToken=None, includeSpamTrash=False):
         self.list_calls.append((q, maxResults, pageToken))
         venue = "Riot House" if "Riot House" in q else "Almost Famous"
         items = self.msgs.get(venue, [])
