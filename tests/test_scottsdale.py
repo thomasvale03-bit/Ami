@@ -320,6 +320,72 @@ class DoorShowBannerTests(unittest.TestCase):
         self.assertIn("Sample Guest", html)
         self.assertIn("Almost Famous", html)
 
+
+    def test_almost_famous_and_riot_house_match_vegas_layout(self):
+        """Scottsdale confirmations use the professional Vegas/Marquee layout."""
+        _, af_text, af_html = html_emails.scottsdale_confirmation_email(
+            "ayla", "Almost Famous", ["2026-11-28"])
+        _, rh_text, rh_html = html_emails.scottsdale_confirmation_email(
+            "ayla", "Riot House", ["2026-11-28"])
+        for html, text, venue in (
+            (af_html, af_text, "Almost Famous"),
+            (rh_html, rh_text, "Riot House"),
+        ):
+            self.assertIn("Guest List Confirmed", html)
+            self.assertIn("You're on the list, Ayla.", html)
+            self.assertIn("You're on the list, Ayla.", text)
+            self.assertIn("Your Nights", html)
+            self.assertIn("Sat, Nov 28", html)
+            self.assertIn(venue, html)
+            self.assertIn("Old Town Scottsdale", html)
+            self.assertIn("logo-email.jpg", html)
+            self.assertNotIn("electrifying", html.lower())
+            self.assertNotIn("Hey ayla", html)
+            self.assertNotIn("skip the line", html.lower())
+            self.assertNotIn("skip-the-line", html.lower())
+        self.assertIn("Almost Famous Saturdays", af_html)
+        self.assertIn("Saturdays", af_html)
+        self.assertIn("Guest List", rh_html)
+
+    def test_mixed_case_first_name_is_preserved(self):
+        _, text, html = html_emails.scottsdale_confirmation_email(
+            "Sample Guest", "Almost Famous", ["2026-11-28"])
+        self.assertIn("Sample Guest", html)
+        self.assertIn("Sample Guest", text)
+        self.assertNotIn("Sample guest", html)
+
+
+    def test_name_and_group_appear_on_the_nights_card(self):
+        for venue in ("Almost Famous", "Riot House"):
+            _, text, html = html_emails.scottsdale_confirmation_email(
+                "ayla", venue, ["2026-11-28"],
+                last_name="smith", female_count=3, male_count=4, full_name="ayla smith")
+            self.assertIn("Name on list", html)
+            self.assertIn("Ayla Smith", html)
+            self.assertIn("Your group", html)
+            self.assertIn("Party of 7 — 4 guys, 3 girls", html)
+            self.assertIn("Name on list: Ayla Smith", text)
+            self.assertIn("Your group: Party of 7 — 4 guys, 3 girls", text)
+            # Headline stays first-name only.
+            self.assertIn("You're on the list, Ayla.", html)
+
+    def test_party_breakdown_omits_zero_and_uses_singular(self):
+        self.assertEqual(html_emails.party_breakdown(3, 4), "Party of 7 — 4 guys, 3 girls")
+        self.assertEqual(html_emails.party_breakdown(1, 0), "Party of 1 — 1 girl")
+        self.assertEqual(html_emails.party_breakdown(0, 1), "Party of 1 — 1 guy")
+        self.assertEqual(html_emails.party_breakdown(1, 1), "Party of 2 — 1 guy, 1 girl")
+        self.assertEqual(html_emails.party_breakdown(2, 0), "Party of 2 — 2 girls")
+        self.assertEqual(html_emails.party_breakdown(0, 0), "")
+        _, text, html = html_emails.scottsdale_confirmation_email(
+            "Ayla", "Riot House", ["2026-11-28"], female_count=1, male_count=0)
+        self.assertIn("Party of 1 — 1 girl", html)
+        self.assertNotIn("guy", html.lower().split("your group", 1)[-1] if "Your group" in html else "")
+        _, text, html = html_emails.scottsdale_confirmation_email(
+            "Ayla", "Almost Famous", ["2026-11-28"])
+        self.assertNotIn("Your group", html)
+        self.assertNotIn("Party of", html)
+        self.assertNotIn("Your group", text)
+
     def test_vegas_confirmation_does_not_get_the_banner(self):
         html = html_emails.render_confirmation(
             "Amy", [("Fri, Nov 27", "OMNIA Nightclub", None)], 8)
