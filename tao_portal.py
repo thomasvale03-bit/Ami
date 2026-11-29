@@ -521,6 +521,14 @@ def _fill_first(page, selectors, value):
     for selector in selectors:
         field = page.locator(selector).first
         if field.count() and field.is_visible():
+            # Leave an already-correct field alone: every change event makes
+            # TicketDriver recalculate the order and disable Submit until the
+            # recalculation returns, so re-filling in a loop keeps it disabled.
+            try:
+                if field.input_value() == str(value):
+                    return True
+            except Exception:  # noqa: BLE001
+                pass
             field.fill(str(value))
             _dispatch_field_events(field)
             return True
@@ -646,6 +654,11 @@ def _set_ticket_quantities(page, guest, selects):
         if not option:
             return f"{gender} quantity {count} is not offered"
         loc = page.locator(select["selector"])
+        try:
+            if loc.input_value() == option["value"]:
+                continue  # already set; another change event would re-disable Submit
+        except Exception:  # noqa: BLE001
+            pass
         loc.select_option(option["value"])
         _dispatch_field_events(loc)
     return None
