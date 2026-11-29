@@ -115,7 +115,14 @@ def handle_scottsdale_request(service, message_id, raw, dry_run):
     TAO Vegas or waking Grok Bot."""
     email = (raw.get("email") or "").strip()
     full_name = (raw.get("name") or "").strip()
-    first_name = (full_name.split()[0] if full_name else "there")
+    if not full_name:
+        full_name = " ".join(x for x in (raw.get("first_name"), raw.get("last_name")) if x).strip()
+    first_name = (raw.get("first_name") or (full_name.split()[0] if full_name else "there"))
+    last_name = (raw.get("last_name") or "").strip()
+    if not last_name and full_name:
+        parts = full_name.split()
+        if len(parts) > 1:
+            last_name = " ".join(parts[1:])
     try:
         f_cnt = int(raw.get("female_count") or 0)
     except (TypeError, ValueError):
@@ -124,7 +131,6 @@ def handle_scottsdale_request(service, message_id, raw, dry_run):
         m_cnt = int(raw.get("male_count") or 0)
     except (TypeError, ValueError):
         m_cnt = 0
-    party_str = html_emails.party_size(f_cnt, m_cnt)
 
     event_name = ((raw.get("posh") or {}).get("event_name") or "").strip()
     candidates = [v for v in ([event_name] + list(raw.get("venues") or [])) if v]
@@ -140,7 +146,9 @@ def handle_scottsdale_request(service, message_id, raw, dry_run):
         nights = [datetime.now(PHOENIX).date().isoformat()]
 
     subject, text, html = html_emails.scottsdale_confirmation_email(
-        first_name, canonical, nights
+        first_name, canonical, nights,
+        last_name=last_name, female_count=f_cnt, male_count=m_cnt,
+        full_name=full_name or None,
     )
     if dry_run:
         log.info("[dry run] would send Scottsdale confirmation to %s: %s", email, subject)

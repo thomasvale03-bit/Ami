@@ -168,6 +168,94 @@ def _display_first_name(first_name):
     return s
 
 
+
+def _display_list_name(first_name, last_name=None, full_name=None):
+    """Full name for the door card; title-case uniform-case input, skip a bare 'there'."""
+    raw = " ".join((full_name or "").split())
+    if not raw:
+        raw = " ".join(p for p in (
+            " ".join((first_name or "").split()),
+            " ".join((last_name or "").split()),
+        ) if p)
+    if not raw or raw.lower() == "there":
+        return ""
+    return _display_first_name(raw)
+
+
+def party_breakdown(female_count=None, male_count=None):
+    """'Party of 7 — 4 guys, 3 girls'. Omits a zero side; singular/plural correct.
+    Empty when both counts are missing or zero."""
+    try:
+        f = int(female_count or 0)
+    except (TypeError, ValueError):
+        f = 0
+    try:
+        m = int(male_count or 0)
+    except (TypeError, ValueError):
+        m = 0
+    if f <= 0 and m <= 0:
+        return ""
+    parts = []
+    if m > 0:
+        parts.append(f"{m} guy" if m == 1 else f"{m} guys")
+    if f > 0:
+        parts.append(f"{f} girl" if f == 1 else f"{f} girls")
+    return f"Party of {f + m} — {', '.join(parts)}"
+
+
+def _party_info_row(label, value, last=False):
+    bottom = "10px" if last else "8px"
+    value_style = (
+        "font-family:'Playfair Display',Georgia,serif;font-size:20px;line-height:26px;"
+        "color:#FFFFFF;font-weight:700;"
+        if label.lower().startswith("name") else
+        "font-family:'Inter',Helvetica,Arial,sans-serif;font-size:15px;line-height:22px;"
+        "color:#FFFFFF;font-weight:600;"
+    )
+    return (
+        f"""        <tr>
+          <td class="stack" width="34%" valign="middle" style="padding:8px 10px {bottom} 0;font-family:'Inter',Helvetica,Arial,sans-serif;font-size:11px;line-height:16px;letter-spacing:1px;text-transform:uppercase;color:#D4AF37;font-weight:700;">{_h.escape(label)}</td>
+          <td class="stack" valign="middle" style="padding:8px 0 {bottom} 0;{value_style}">{_h.escape(value)}</td>
+        </tr>
+"""
+    )
+
+
+def _party_block(first_name, last_name=None, female_count=None, male_count=None, full_name=None):
+    """Name on list / Your group rows for the YOUR NIGHTS card ("" when neither applies)."""
+    name = _display_list_name(first_name, last_name, full_name)
+    group = party_breakdown(female_count, male_count)
+    if not name and not group:
+        return ""
+    rows = []
+    if name:
+        rows.append(_party_info_row("Name on list", name, last=not group))
+    if group:
+        rows.append(_party_info_row("Your group", group, last=True))
+    inner = "".join(rows)
+    return (
+        "        <tr><td class=\"bg-card\" bgcolor=\"#0d0d0d\" "
+        "style=\"padding:4px 20px 8px 20px;background-color:#0d0d0d;"
+        "background-image:linear-gradient(#0d0d0d,#0d0d0d);\">\n"
+        "          <table role=\"presentation\" width=\"100%\" cellpadding=\"0\" "
+        "cellspacing=\"0\" border=\"0\">\n"
+        + inner
+        + "          </table>\n"
+        "        </td></tr>\n"
+    )
+
+
+def _party_text_lines(first_name, last_name=None, female_count=None, male_count=None, full_name=None):
+    name = _display_list_name(first_name, last_name, full_name)
+    group = party_breakdown(female_count, male_count)
+    lines = []
+    if name:
+        lines.append(f"Name on list: {name}")
+    if group:
+        lines.append(f"Your group: {group}")
+    return ("\n" + "\n".join(lines)) if lines else ""
+
+
 _LONG_DATE = re.compile(
     r"^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),\s+"
     r"(January|February|March|April|May|June|July|August|September|October|November|December)\s+"
@@ -294,7 +382,8 @@ AF_FREE_UNTIL = "12:00 AM"
 
 def _render_scottsdale_confirmation(first_name, *, venue_title, preheader, intro,
                                     door_banner, nights, checkin_block, arrive_block,
-                                    signoff_extra=""):
+                                    signoff_extra="", last_name=None, female_count=None,
+                                    male_count=None, full_name=None):
     fn = _display_first_name(first_name)
     return _fill(_read("almost_famous.html"),
                  venue_title=_h.escape(venue_title),
@@ -303,13 +392,15 @@ def _render_scottsdale_confirmation(first_name, *, venue_title, preheader, intro
                  intro=intro if intro.startswith("<") else _h.escape(intro),
                  door_banner=door_banner,
                  nights_block=nights_block(nights),
+                 party_block=_party_block(fn, last_name, female_count, male_count, full_name),
                  checkin_block=checkin_block,
                  arrive_block=arrive_block,
                  share_block=_SHARE_BLOCK,
                  signoff_extra=signoff_extra)
 
 
-def render_almost_famous(first_name, date_label):
+def render_almost_famous(first_name, date_label, last_name=None, female_count=None,
+                         male_count=None, full_name=None):
     fn = _display_first_name(first_name)
     night = _af_night(date_label)
     event = f"Almost Famous {night}s"
@@ -337,14 +428,18 @@ def render_almost_famous(first_name, date_label):
         fn, venue_title="Almost Famous", preheader=preheader, intro=intro,
         door_banner=_door_show_banner(terms),
         nights=[(short, "Almost Famous", f"{night}s \u00b7 Old Town Scottsdale")],
-        checkin_block=checkin, arrive_block=arrive, signoff_extra=signoff)
+        checkin_block=checkin, arrive_block=arrive, signoff_extra=signoff,
+        last_name=last_name, female_count=female_count, male_count=male_count,
+        full_name=full_name)
 
 
-def render_almost_famous_text(first_name, date_label):
+def render_almost_famous_text(first_name, date_label, last_name=None, female_count=None,
+                              male_count=None, full_name=None):
     fn = _display_first_name(first_name)
     night = _af_night(date_label)
     event = f"Almost Famous {night}s"
     short = _nights_date_label(date_label)
+    party_lines = _party_text_lines(fn, last_name, female_count, male_count, full_name)
     return f"""GUEST LIST CONFIRMED
 You're on the list, {fn}.
 
@@ -358,6 +453,7 @@ Location:   {AF_ADDRESS}
 
 YOUR NIGHTS
 {short} - Almost Famous: {night}s \u00b7 Old Town Scottsdale
+{party_lines}
 
 {CAPACITY_LINE}
 
@@ -407,7 +503,8 @@ def _riot_nights(nights):
              f"Guest List \u00b7 Old Town Scottsdale") for n in nights]
 
 
-def render_riot_house(first_name, nights):
+def render_riot_house(first_name, nights, last_name=None, female_count=None,
+                      male_count=None, full_name=None):
     """Riot House (Scottsdale) guest list confirmation: door check-in, no TAO app/pass steps."""
     fn = _display_first_name(first_name)
     rows = _riot_nights(nights)
@@ -428,18 +525,22 @@ def render_riot_house(first_name, nights):
     return _render_scottsdale_confirmation(
         fn, venue_title="Riot House", preheader=preheader, intro=intro,
         door_banner=_door_show_banner(terms),
-        nights=rows, checkin_block=checkin, arrive_block=arrive)
+        nights=rows, checkin_block=checkin, arrive_block=arrive,
+        last_name=last_name, female_count=female_count, male_count=male_count,
+        full_name=full_name)
 
 
-def render_riot_house_text(first_name, nights):
+def render_riot_house_text(first_name, nights, last_name=None, female_count=None,
+                           male_count=None, full_name=None):
     fn = _display_first_name(first_name)
     lines = [f"{d} - {v}: {hl}" for d, v, hl in _riot_nights(nights)]
+    party_lines = _party_text_lines(fn, last_name, female_count, male_count, full_name)
     return (f"GUEST LIST CONFIRMED\nYou're on the list, {fn}.\n\n"
             "Your name is in for Riot House in Old Town Scottsdale. "
             "Show this email when you check in at the door.\n\n"
             f"{DOOR_SHOW_LINE.upper()}\n{DOOR_SHOW_DISCLAIMER}\n"
             "Doors open 9:15 PM. Ladies free until 12 AM. Gentlemen free until 12 AM.\n\n"
-            "YOUR NIGHTS\n" + "\n".join(lines) +
+            "YOUR NIGHTS\n" + "\n".join(lines) + party_lines +
             "\n\n" + CAPACITY_LINE + "\n\n" + RIOT_DETAILS_TEXT + "\n\n"
             "How to get in: no app or pass needed. Just check in at the door under your name, "
             "you're on the Playmaker Entertainment guest list.\n\n"
@@ -509,9 +610,13 @@ def render_scottsdale_venue_text(first_name, venue_name, nights):
             "the venue's rules, dress code, and capacity.\n\nQuestions? Email info@playmakerentertainment.com\n\nPlaymaker Entertainment")
 
 
-def scottsdale_confirmation_email(first_name, venue_name, dates_iso):
+def scottsdale_confirmation_email(first_name, venue_name, dates_iso,
+                                  last_name=None, female_count=None, male_count=None,
+                                  full_name=None):
     """Return (subject, text, html) for a Scottsdale confirmation.
-    Subjects never contain commas or semicolons so /send-branded accepts them."""
+    Subjects never contain commas or semicolons so /send-branded accepts them.
+    last_name / full_name / female_count / male_count are used on Almost Famous
+    and Riot House door cards; other Scottsdale venues ignore them."""
     date_objs = [date.fromisoformat(d) for d in dates_iso]
     if len(date_objs) == 1:
         subj_dates = f"{date_objs[0].strftime('%a %b')} {date_objs[0].day}"
@@ -522,10 +627,22 @@ def scottsdale_confirmation_email(first_name, venue_name, dates_iso):
     if "almost famous" in vl:
         long_label = f"{date_objs[0].strftime('%A, %B')} {date_objs[0].day}"
         subj = f"You're on the list: Almost Famous \u2014 {subj_dates} \u2014 Playmaker Entertainment"
-        return subj, render_almost_famous_text(first_name, long_label), render_almost_famous(first_name, long_label)
+        return (subj,
+                render_almost_famous_text(first_name, long_label, last_name=last_name,
+                                          female_count=female_count, male_count=male_count,
+                                          full_name=full_name),
+                render_almost_famous(first_name, long_label, last_name=last_name,
+                                     female_count=female_count, male_count=male_count,
+                                     full_name=full_name))
     if "riot house" in vl:
         subj = f"You're on the list: Riot House \u2014 {subj_dates} \u2014 Playmaker Entertainment"
-        return subj, render_riot_house_text(first_name, short_labels), render_riot_house(first_name, short_labels)
+        return (subj,
+                render_riot_house_text(first_name, short_labels, last_name=last_name,
+                                       female_count=female_count, male_count=male_count,
+                                       full_name=full_name),
+                render_riot_house(first_name, short_labels, last_name=last_name,
+                                  female_count=female_count, male_count=male_count,
+                                  full_name=full_name))
     canon = "El Hefe" if "el hefe" in vl else ("Cake Nightclub" if "cake" in vl else ("Maya Dayclub" if "maya" in vl else venue_name))
     subj = f"You're on the list: {canon} \u2014 {subj_dates} \u2014 Playmaker Entertainment"
     return subj, render_scottsdale_venue_text(first_name, canon, short_labels), render_scottsdale_venue(first_name, canon, short_labels)
