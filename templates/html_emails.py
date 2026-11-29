@@ -80,7 +80,13 @@ FALLBACK_NOTICE = ("Oh No, You Did Not Meet this Venue's GuestList Cut off. "
                    "But we signed you up for another amazing venue!")
 
 
-def fallback_note_html(fallback_nights=None):
+def reroute_notice(requested, booked):
+    """Closed requested list, rerouted to an open one (Thomas, Nov 28 2026)."""
+    return (f"Oh no, we couldn't get you on {requested}, the guest list was already closed. "
+            f"But good news, we put you on a different guest list: {booked}.")
+
+
+def fallback_note_html(fallback_nights=None, headline=None):
     """fallback_nights: True, or a list of night labels (e.g. ["Sat, Oct 17"]).
     Falsy => "" (no change for guests whose nights all matched)."""
     if not fallback_nights:
@@ -88,7 +94,8 @@ def fallback_note_html(fallback_nights=None):
     txt = ""
     if isinstance(fallback_nights, (list, tuple)) and fallback_nights:
         txt = " (" + ", ".join(_h.escape(str(n)) for n in fallback_nights) + ")"
-    return _fill(_read("partials/fallback_note.html"), fallback_nights_text=txt)
+    return _fill(_read("partials/fallback_note.html"), fallback_nights_text=txt,
+                 fallback_headline=_h.escape(headline or FALLBACK_NOTICE))
 
 
 def fallback_note_text(fallback_nights=None):
@@ -100,11 +107,12 @@ def fallback_note_text(fallback_nights=None):
     return FALLBACK_NOTICE
 
 
-def render_confirmation(first_name, nights, party_size=1, closed_note=None, fallback_nights=None):
+def render_confirmation(first_name, nights, party_size=1, closed_note=None, fallback_nights=None,
+                        fallback_headline=None):
     note = (_fill(_read("partials/closed_note.html"), closed_note_text=_h.escape(closed_note))
             if closed_note else "")
     return _fill(_read("guest_confirmation.html"),
-                 fallback_note=fallback_note_html(fallback_nights),
+                 fallback_note=fallback_note_html(fallback_nights, fallback_headline),
                  first_name=_h.escape(first_name or "there"),
                  nights_block=nights_block(nights),
                  closed_note=note,

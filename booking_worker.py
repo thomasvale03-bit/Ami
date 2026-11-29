@@ -58,6 +58,10 @@ JOB_TIME_CAP_SECONDS = 360
 INVENTORY_GONE = re.compile(
     r"(guest list quantity \d+ is not available|quantity \d+ is not offered|option is not shown as free"
     r"|pass link is no longer on the playmaker promoter page)", re.I)
+# Pre-submit TAO stop reasons where the list IS open but the form did not
+# take (Submit stayed disabled / the click never registered). Not a closed
+# list: retry and keep trying other open lists; never a hold email.
+FORM_ERROR = re.compile(r"submit order stayed disabled|submit order click did not register", re.I)
 UNPOSTED_CLOSED_DAYS = int(os.environ.get("AMY_UNPOSTED_CLOSED_DAYS", "7") or 7)
 
 
@@ -900,8 +904,8 @@ class Worker:
             try:
                 item = self._book_tao(ref, "Marquee Dayclub", night, request, rehearse, token, partial=False)
             except Stop as stop:
-                if stop.extra.get("kind") in ("unposted", "unavailable", "access_code"):
-                    continue  # not open that day; skip
+                if stop.extra.get("kind") in ("unposted", "unavailable", "access_code", "form_error"):
+                    continue  # not open / not bookable that day; skip
                 raise
             out.append(item)
 
@@ -995,6 +999,7 @@ class Worker:
         from rules_engine import fallback_venues_for
         prev = self._previous_nightclub(night, booked)
         last_stop = stop
+        open_but_failed = []
         for alt in fallback_venues_for(night_date, prev, skip={venue}, today=self._today()):
             alt_key = night_key(ref, alt, night)
             alt_entry = self.ledger.get(alt_key) or {}
@@ -1010,6 +1015,10 @@ class Worker:
                 last_stop = alt_stop
                 if alt_stop.extra.get("kind") in FALLBACK_KINDS:
                     continue
+                if alt_stop.extra.get("kind") == "form_error":
+                    # Open list, form did not take: try the next open list.
+                    open_but_failed.append(alt)
+                    continue
                 raise
             item.setdefault("meta", {})["fallback"] = True
             item["meta"]["fallback_from"] = venue
@@ -1021,6 +1030,11 @@ class Worker:
             return item
         if last_stop.action == "uncertain":
             raise last_stop
+        if open_but_failed:
+            # Another list is open: retry the booking, never a hold email.
+            raise Stop("retry", f"{venue} {night}: closed; open fallback list(s) "
+                       f"{', '.join(open_but_failed)} did not take the form; will retry, nothing submitted",
+                       kind="form_error")
         raise Stop("retry", f"{venue} {night}: closed, access-code or not operating; "
                    "DEFAULT_ROUTING fallbacks also not bookable yet; nothing submitted",
                    venue=venue, night=night,
@@ -1140,10 +1154,13 @@ class Worker:
                 # Pre-submit: the list has no room / no free option for this
                 # party (sold out). Same as a closed list -> fallback chain.
                 kind = "unavailable"
-            if kind is None and re.search(
-                    r"submit order stayed disabled|submit order click did not register", reason, re.I):
-                # Reloads already exhausted inside submit_registration.
-                kind = "unavailable"
+            if kind is None and FORM_ERROR.search(reason):
+                # The list IS open; only the form did not take (reloads already
+                # exhausted inside submit_registration). Never treat this as a
+                # closed list: the fallback chain keeps trying the other open
+                # lists, and no hold email goes out (Tom, Nov 28 2026).
+                raise Stop("retry", f"{venue} {night}: not submitted — {reason}; list is open, will retry",
+                           kind="form_error")
             raise Stop("manual", f"{venue} {night}: not submitted — {reason}", **({"kind": kind} if kind else {}))
         record = {"verified": True, "venue": venue, "date": night, "order_id": result["confirmation_id"], "party": party}
         if result.get("no_order_id"):

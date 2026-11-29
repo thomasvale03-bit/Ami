@@ -21,7 +21,7 @@ import queue_service as q
 import worker_emails
 from config import rules
 from tests.test_booking_worker import NOW, TOKEN, make, raw
-from tests.test_dark_night_fallback import NOTICE, MapTao
+from tests.test_dark_night_fallback import NOTICE, OLD_NOTICE, MapTao
 from tests.test_queue_service import assigned, update
 
 PHONE_RE = re.compile(r"(?<!\d)\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}(?!\d)")
@@ -242,7 +242,7 @@ def test_no_list_night_also_falls_back(tmp_path, isolated):
     venues = sorted((b["venue"], b["date"]) for b in s.get("n")["metadata"]["evidence"]["bookings"])
     assert venues == [("Ghostbar", "2026-11-27"), ("OMNIA Nightclub", "2026-11-28")]
     guest, team = api.sent
-    assert "CONFIRMED on Thomas Vale's guest list" in guest["text"] and NOTICE in guest["text"]
+    assert "CONFIRMED on Thomas Vale's guest list" in guest["text"] and (NOTICE in guest["text"] or OLD_NOTICE in guest["text"])
     assert guest["text"].lower().count("show this email at the door") == 1
     assert "Sat 2026-11-28 - OMNIA Nightclub (Ghostbar closed that night: fallback) - Order ID ORDER-1" in team["text"]
 

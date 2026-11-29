@@ -401,11 +401,15 @@ def guest_email(request, bookings, update=False, pending=None):
         else:
             inner = f"{event} — Order ID {b['order_id']}" if event else f"Order ID {b['order_id']}"
         lines.append(f"{_long(b['date'])} - {b['venue']} ({inner})")
-        if b.get("fallback"):
+        if b.get("fallback") and not b.get("fallback_from"):
             lines.append(notice)
+    reroutes = [html_emails.reroute_notice(b["fallback_from"], b["venue"])
+                for b in sorted(bookings, key=lambda b: (b["date"], b["venue"]))
+                if b.get("fallback") and b.get("fallback_from")]
     text = "\n\n".join([
         f"Hi {first},",
         ((UPDATE_NOTE + "\n\n") if update else "")
+        + (("\n".join(dict.fromkeys(reroutes)) + "\n\n") if reroutes else "")
         + "You're on the Playmaker Entertainment guest list. Here's what you're set for:\n" + "\n".join(lines)
         + "\n\n" + CAPACITY_LINE
         + (("\n\n" + waiting) if waiting else "")
@@ -422,7 +426,8 @@ def guest_email(request, bookings, update=False, pending=None):
     html = html_emails.render_confirmation(
         first, rows, html_emails.party_size(request["female_count"], request["male_count"]),
         " ".join(x for x in ((UPDATE_NOTE if update else ""), waiting) if x) or None,
-        fallback_nights=fallback_nights or None)
+        fallback_nights=fallback_nights or None,
+        fallback_headline=" ".join(dict.fromkeys(reroutes)) or None)
     html = _urvenue_html(html, bookings, request["email"], rules)
     subject = guest_subject(request["start_date"], request["end_date"])
     if update:

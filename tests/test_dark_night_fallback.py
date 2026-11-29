@@ -22,7 +22,9 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setenv('AMY_QUEUE_WORKER_CLAIMS', 'true')
     monkeypatch.setattr(socket, 'create_connection', Mock(side_effect=AssertionError('No network')))
 
-NOTICE = "Oh No, You Did Not Meet this Venue's GuestList Cut off. But we signed you up for another amazing venue!"
+# Tom (Nov 28 2026): rerouted guests hear exactly which list closed and where they are now.
+NOTICE = "the guest list was already closed. But good news, we put you on a different guest list:"
+OLD_NOTICE = "Oh No, You Did Not Meet this Venue's GuestList Cut off. But we signed you up for another amazing venue!"
 
 
 class MapTao(FakeTao):
@@ -92,9 +94,10 @@ def test_jewel_sunday_falls_back_to_omnia_and_emails_notice(tmp_path):
     assert guest["to"] == "guest@example.invalid"
     assert NOTICE in guest["text"]
     assert guest["text"].split("Sunday November 15")[1].startswith(" - OMNIA Nightclub")
-    assert NOTICE in guest["text"].split("Sunday November 15", 1)[1]
-    assert NOTICE not in guest["text"].split("Sunday November 15", 1)[0]
-    assert "Oh No, You Did Not Meet" in guest["html"]
+    assert "Oh no, we couldn't get you on JEWEL Nightclub, " + NOTICE + " OMNIA Nightclub." in guest["text"]
+    assert guest["text"].count(NOTICE) == 1
+    assert "Oh no, we couldn&#x27;t get you on JEWEL Nightclub" in guest["html"] or \
+        "Oh no, we couldn't get you on JEWEL Nightclub" in guest["html"]
     assert "7025550100" not in guest["text"] and "jarvis" not in guest["to"]
 
 
@@ -197,9 +200,9 @@ def test_worker_guest_email_notice_only_on_fallback_nights():
          "order_id": "C", "fallback": True},
     ]
     payload = worker_emails.guest_email(req, bookings)
-    assert payload["text"].count(NOTICE) == 1
-    assert NOTICE in payload["text"].split("Sunday November 15", 1)[1]
-    assert NOTICE not in payload["text"].split("Sunday November 15", 1)[0]
+    assert payload["text"].count(OLD_NOTICE) == 1
+    assert OLD_NOTICE in payload["text"].split("Sunday November 15", 1)[1]
+    assert OLD_NOTICE not in payload["text"].split("Sunday November 15", 1)[0]
     assert "Oh No, You Did Not Meet" in payload["html"]
     assert "Sun, Nov 15" in payload["html"]
 
