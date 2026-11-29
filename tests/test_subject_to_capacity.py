@@ -49,6 +49,19 @@ def test_worker_guest_confirmations(bookings, update):
 def test_drais_confirmation():
     p = we.drais_guest_email(req(), [{"venue": we.DRAIS_VENUE, "date": "2026-11-27"}])
     has_line(p["text"], p["html"])
+    assert p["to"] == "guest@example.invalid"
+    assert p["bcc"] == we.TEAM_TO == "team@playmakerentertainment.com"
+    assert p["dedupe_query"] == f'to:{p["to"]} subject:"{p["subject"]}"'
+    assert "bcc" not in p["dedupe_query"] and we.TEAM_TO not in p["dedupe_query"]
+
+
+def test_drais_confirmation_skips_bcc_when_guest_is_team():
+    request = req()
+    request["email"] = we.TEAM_TO
+    p = we.drais_guest_email(request, [{"venue": we.DRAIS_VENUE, "date": "2026-11-27"}])
+    assert p["to"] == we.TEAM_TO
+    assert "bcc" not in p
+    assert p["dedupe_query"] == f'to:{we.TEAM_TO} subject:"{p["subject"]}"'
 
 
 def test_hold_email_includes_line_when_nights_already_booked():

@@ -558,8 +558,11 @@ def drais_guest_email(request, bookings):
         if LINE_PRIORITY_RE.search(body) or "discount" in low:
             raise ValueError("Drai's email must not promise line-jumping or discounts")
     subject = drais_guest_subject(request["start_date"], request["end_date"])
-    return {"to": request["email"], "subject": subject, "text": text, "html": html,
-            "dedupe_query": f'to:{request["email"]} subject:"{subject}"'}
+    payload = {"to": request["email"], "subject": subject, "text": text, "html": html,
+               "dedupe_query": f'to:{request["email"]} subject:"{subject}"'}
+    if request["email"].strip().lower() != TEAM_TO.lower():
+        payload["bcc"] = TEAM_TO
+    return payload
 
 
 def drais_team_email(ref, raw, request, bookings):
