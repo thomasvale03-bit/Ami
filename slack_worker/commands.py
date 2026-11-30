@@ -4,7 +4,7 @@ import re
 
 from .views import ALL_STATES
 
-HELP = """*AMY Worker* (read-only) \u2014 I can answer:
+HELP = """*AMYI (PME ADMIN)* (read-only) \u2014 I can answer:
 \u2022 `status` \u2014 queue counts for every state (queued, retry, claimed, running, submission_uncertain, needs_review, manual, done\u2026)
 \u2022 `state <name>` \u2014 jobs in one state, e.g. `state manual`, `state queued`
 \u2022 `guest <name>` \u2014 every job for a guest (venue, date, state, order ref)

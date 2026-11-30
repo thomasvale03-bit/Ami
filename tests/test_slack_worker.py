@@ -360,7 +360,7 @@ class RouterTest(unittest.TestCase):
         r.post('hi')
         self.assertEqual(c.posts[-1]['channel'], 'C2')
         sw_app.Router(c, channel='amy-bookings', owner='U0CK42KJT7E').post('again')  # restart
-        hellos = [p for p in c.posts if 'AMY Worker here' in p['text']]
+        hellos = [p for p in c.posts if 'AMYI (PME ADMIN) here' in p['text']]
         self.assertEqual(len(hellos), 1)
         self.assertEqual(hellos[0]['channel'], 'C2')
 
