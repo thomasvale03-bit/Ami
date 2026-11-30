@@ -1102,6 +1102,8 @@ class JacobPersonaTest(unittest.TestCase):
             self.assertIn('Promoter first name', text)
             self.assertIn('Tom still needs to confirm', text)
             self.assertIn('PROMOTER SELF-SIGNUP, SAME-DAY OMNIA, AND DASHBOARD', text)
+            self.assertIn('https://promoters.playmakerentertainment.com', text)
+            self.assertIn('Your portal login is set up by Tom', text)
             self.assertIn('$25 per person for guest-list placement', text)
             self.assertNotIn('$1', text)
             self.assertNotIn('$3', text)
@@ -1168,7 +1170,10 @@ class JacobPersonaTest(unittest.TestCase):
         self.assertIn('reroute the guest to another nightclub', kb)
         self.assertIn('$25 per person for guest-list placement', kb)
         self.assertIn('promoter dashboard', kb.lower())
-        self.assertIn('customer reviews', kb.lower())
+        self.assertIn('https://promoters.playmakerentertainment.com', kb)
+        self.assertIn('Who invited you?', kb)
+        self.assertIn('new-hire section', kb)
+        self.assertNotIn('customer reviews', kb.lower())
         self.assertFalse(prompt.re_pay_figure(kb))
         self.assertNotIn('$1', kb)
         self.assertNotIn('$3', kb)
@@ -1195,6 +1200,9 @@ class JacobPersonaTest(unittest.TestCase):
         text = persona.welcome_text({'real_name': 'Alex Promoter', 'id': 'U1'})
         self.assertTrue(text.startswith("Hey Alex, I'm Jacob, Playmaker's new-promoter coach."))
         self.assertIn('playmakerentertainment.com', text)
+        self.assertIn('https://promoters.playmakerentertainment.com', text)
+        self.assertIn('/onboarding', text)
+        self.assertIn('slideshow and video', text.lower())
         self.assertIn('why do you want to be a promoter', text.lower())
         self.assertIn('homework', text.lower())
         self.assertIn('ask me here', text.lower())
@@ -1285,8 +1293,13 @@ class JacobOnboardingCoachTest(unittest.TestCase):
         self.assertIn('playmakerentertainment.com', text)
         self.assertIn('venues and nights', text)
         self.assertIn('how to promote', text)
+        self.assertIn('https://promoters.playmakerentertainment.com', text)
+        self.assertIn('https://promoters.playmakerentertainment.com/onboarding', text)
+        self.assertIn('slideshow and video', text.lower())
+        self.assertIn("Your portal login is set up by Tom", text)
         self.assertIn('why do you want to be a promoter', text.lower())
         self.assertNotIn('$', text)
+        self.assertNotIn('Helpdesk', text)
         self.assertEqual(text.count('!'), 0)
 
     def test_first_dm_sends_intro_once(self):
@@ -1374,6 +1387,19 @@ class JacobOnboardingCoachTest(unittest.TestCase):
         self.assertIn('approved', joined.lower())
         self.assertNotIn('$1', joined)
         self.assertFalse(prompt.re_pay_figure(joined))
+        for item in onboarding.HOMEWORK:
+            self.assertIn('https://promoters.playmakerentertainment.com/onboarding', item['instruction'])
+            self.assertIn('mark it done in the portal', item['instruction'])
+        labels = ' '.join(item['instruction'] for item in onboarding.HOMEWORK)
+        for label in (
+            'how Playmaker works',
+            'venue lineup and weekly nights',
+            'the sign-up form, including how to get credit',
+            'building a contact list',
+            'natural outreach',
+            'following up for attendance',
+        ):
+            self.assertIn(label, labels)
 
     def test_pay_escalation_still_intact_during_onboarding(self):
         self.store.mark_intro_sent(self.uid)
@@ -1400,6 +1426,75 @@ class JacobOnboardingCoachTest(unittest.TestCase):
         self.assertEqual(turns[-1][1], guardrails.PAY_ESCALATION_REPLY)
         self.assertNotIn('$1', ''.join(msg for _, msg in turns))
         self.assertIn('learn-basics', rec['homework_done'])
+
+    def test_portal_login_requests_escalate_to_tom(self):
+        positives = (
+            "I don't have a login",
+            "I dont have a portal login yet",
+            "I need a login for the portal",
+            "How do I get a login?",
+            "Can I sign up for the promoter portal?",
+            "I can't log in",
+            "I'm locked out of the portal",
+            "I haven't gotten my username yet",
+        )
+        for msg in positives:
+            self.assertTrue(
+                guardrails.is_portal_login_request(msg), msg)
+            self.assertTrue(
+                guardrails.needs_escalation(msg, persona='jacob'), msg)
+            self.assertFalse(
+                guardrails.needs_escalation(msg, persona='amy'), msg)
+            self.assertEqual(
+                guardrails.escalation_reply(msg, persona='jacob'),
+                guardrails.PORTAL_LOGIN_REPLY)
+        self.assertIn('Your portal login is set up by Tom', guardrails.PORTAL_LOGIN_REPLY)
+        self.assertIn("I've let him know", guardrails.PORTAL_LOGIN_REPLY)
+        self.assertIn('https://promoters.playmakerentertainment.com/onboarding',
+                      guardrails.PORTAL_LOGIN_REPLY)
+        self.assertNotIn('$', guardrails.PORTAL_LOGIN_REPLY)
+        self.assertNotIn('Helpdesk', guardrails.PORTAL_LOGIN_REPLY)
+        for msg in (
+            'how do I sign up a client?',
+            "I'm a promoter, i want to get credit",
+            'Is my client on the list?',
+            'I reviewed the website and walked through the venues.',
+        ):
+            self.assertFalse(guardrails.is_portal_login_request(msg), msg)
+            self.assertFalse(
+                guardrails.needs_escalation(msg, persona='jacob'), msg)
+
+    def test_pay_question_still_beats_a_mixed_login_message(self):
+        # If both match, keep the existing pay reply.
+        mixed = "I don't have a login, and how often do we get paid?"
+        self.assertTrue(guardrails.is_pay_question(mixed))
+        self.assertTrue(guardrails.is_portal_login_request(mixed))
+        self.assertEqual(
+            guardrails.escalation_reply(mixed, persona='jacob'),
+            guardrails.PAY_ESCALATION_REPLY)
+
+    def test_portal_login_note_includes_name_and_credit_name(self):
+        profile = {'id': 'UCOACH', 'real_name': 'Mia Marquez'}
+        note = sw_app.escalation_note(
+            {'user': 'UCOACH', 'channel': 'D123',
+             'text': "I don't have a login"},
+            guardrails.PORTAL_LOGIN_REPLY,
+            channel_label='DM',
+            user_profile=profile)
+        self.assertIn("I'll get this to Tom", note)
+        self.assertIn('Portal login request', note)
+        self.assertIn('<@UCOACH>', note)
+        self.assertIn('Promoter full name: Mia Marquez', note)
+        self.assertIn('Who invited you?', note)
+        self.assertIn('Mia Marquez', note)
+        self.assertNotIn('Helpdesk', note)
+        self.assertNotIn('password is', note.lower())
+
+    def test_full_name_is_the_credit_name(self):
+        user = {'id': 'U1', 'real_name': 'JP Robinson'}
+        self.assertEqual(onboarding.full_name(user), 'JP Robinson')
+        self.assertEqual(onboarding.credit_name(user), 'JP Robinson')
+        self.assertEqual(onboarding.full_name({'id': 'U1'}), '')
 
 
 if __name__ == '__main__':

@@ -24,7 +24,7 @@ from . import commands, flyers, llm, persona, user_identity
 from .amy_api import AmyApi
 from .catchup import Catchup, RepliedSet, should_answer_channel
 from .daily_report import DailyReporter, make_channel_poster, report_channel
-from .guardrails import apply_guardrails, needs_escalation, escalation_reply, ESCALATION_REPLY
+from .guardrails import apply_guardrails, needs_escalation, escalation_reply, is_portal_login_request, ESCALATION_REPLY
 from .history import load_conversation
 from .lookups import Lookups
 from .views import scrub
@@ -194,11 +194,35 @@ def owner_poster(client, owner=None):
     return post
 
 
-def escalation_note(event, reply, channel_label=None):
+def _user_profile(client, user_id):
+    """Best-effort Slack profile for a portal-login note. Never raises."""
+    if not client or not user_id:
+        return {}
+    try:
+        return (client.users_info(user=user_id) or {}).get('user') or {}
+    except Exception as exc:  # noqa: BLE001
+        err, needed = slack_error(exc)
+        log.info('users_info failed: %s needed=%s', err, needed)
+        return {}
+
+
+def escalation_note(event, reply, channel_label=None, user_profile=None):
     user = event.get('user') or ''
     where = channel_label or event.get('channel') or 'Slack'
     snippet = scrub(event.get('text') or '', 200)
     answered = scrub(reply or '', 200)
+    if is_portal_login_request(event.get('text') or ''):
+        name = onboarding_mod.credit_name(user_profile) or onboarding_mod.credit_name(event)
+        credit = name or 'unknown — please confirm with the promoter'
+        lines = [
+            "Portal login request — I'll get this to Tom.",
+            f"From <@{user}> in {where}: {snippet}",
+        ]
+        if name:
+            lines.append(f"Promoter full name: {name}")
+        lines.append(f'How their name should appear in "Who invited you?": {credit}')
+        lines.append(f"Reply: {answered}")
+        return '\n'.join(lines)
     return (
         "Escalation \u2014 I'll get this to Tom.\n"
         f"From <@{user}> in {where}: {snippet}\n"
@@ -461,7 +485,13 @@ def build_app():
             if escalate:
                 log.warning('escalation flagged channel=%s ts=%s user=%s', channel, ts, user)
                 try:
-                    flagsink.send(escalation_note(event, outgoing, channel_label=event.get('channel_name')))
+                    profile = None
+                    if is_portal_login_request(incoming):
+                        profile = _user_profile(client, user)
+                    flagsink.send(escalation_note(
+                        event, outgoing,
+                        channel_label=event.get('channel_name'),
+                        user_profile=profile))
                 except Exception as exc:  # noqa: BLE001
                     err, needed = slack_error(exc)
                     log.error('escalation post failed: %s needed=%s', err, needed)

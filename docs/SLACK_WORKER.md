@@ -168,8 +168,12 @@ running the same `slack_worker` package with `SLACK_PERSONA=jacob`.
   (`C0CJZ69MPB7`) via `member_joined_channel` (bots and Tom are skipped);
   and on a first DM from someone who has not been introduced. Existing
   members are not backfilled. The intro introduces Jacob as Playmaker's
-  new-promoter coach, explains what he can help with, and asks why they
-  want to be a promoter.
+  new-promoter coach, explains what he can help with, pushes the promoter
+  portal at https://promoters.playmakerentertainment.com (Tom sets up the
+  login; there is no self-signup) and the new-hire section at
+  `/onboarding` (slideshow, video, and advice; mark steps done), and asks
+  why they want to be a promoter. Homework items point to the matching
+  `/onboarding` step and ask the promoter to mark it done in the portal.
 * After they share their reason, Jacob acknowledges it personally, tailors
   the next steps, and assigns staged homework (1–2 items at a time) drawn
   only from typical promoter activities in the KB. He asks them to report
@@ -181,6 +185,10 @@ running the same `slack_worker` package with `SLACK_PERSONA=jacob`.
   question, Jacob says Tom still needs to confirm it and DMs Tom
   (`U0CK42KJT7E`) a short note. The same happens for disputes, payment
   issues, special requests, or anything needing management approval.
+  When a promoter says they do not have a portal login, Jacob tells them
+  Tom will set it up and DMs Tom (same path) with the promoter's full
+  name and how their name should appear in "Who invited you?". Passwords
+  are never included.
 * Promoter credit: sign clients up on playmakerentertainment.com and fill
   in the Promoter first and last name fields; counted for the guest list
   only after that; no guaranteed check-in credit. Jacob cannot look up
