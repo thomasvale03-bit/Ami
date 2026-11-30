@@ -127,6 +127,42 @@ PAY_QUESTION_RE = re.compile(
 PAY_ESCALATION_REPLY = "Tom still needs to confirm that. I'll get it over to him."
 PAY_FIGURE_RE = re.compile(r'\$\s*\d|\d+\s*[–-]\s*\d+\s*%')
 
+# Jacob: promoter has no portal login / cannot sign in. Uses the same
+# escalate-to-Tom DM path as pay questions. Never treat a guest-list
+# "how do I sign up a client" question as a login request.
+PORTAL_LOGIN_RE = re.compile(
+    r"(?i)(?:"
+    r"(?:don'?t|do\s+not|doesn'?t|didn'?t|haven'?t|have\s+not)\s+"
+    r"(?:have|got|gotten|received)\s+(?:(?:a|an|my|the|any)\s+)?"
+    r"(?:promoter\s+)?(?:login|log[\s-]?in|account|password|username|user\s*name|"
+    r"portal(?:\s+(?:login|account|access|password))?|"
+    r"access\s+to(?:\s+(?:the\s+)?(?:promoter\s+)?portal))"
+    r"|"
+    r"(?:no|without)\s+(?:(?:a|an|my|the)\s+)?"
+    r"(?:promoter\s+)?(?:login|log[\s-]?in|account|password|username|"
+    r"portal(?:\s+(?:login|account|access))?)"
+    r"|"
+    r"(?:need(?:s|ed)?|want(?:s)?|get\s+me|can\s+i\s+get|"
+    r"how\s+do\s+i\s+(?:get|create|make|request)|"
+    r"how\s+can\s+i\s+(?:get|create|make|request)|"
+    r"sign\s*up\s+for|create)\s+(?:(?:a|an|my|the)\s+)?"
+    r"(?:promoter\s+)?(?:login|log[\s-]?in|account|username|password|"
+    r"portal(?:\s+(?:login|account|access))?)"
+    r"|"
+    r"(?:can(?:'?t|\s+not)|cannot|unable\s+to|won'?t)\s+(?:log|sign)\s*in"
+    r"|"
+    r"locked\s+out"
+    r"|"
+    r"(?:forgot|reset|lost)\s+(?:(?:my|the|a)\s+)?(?:password|login|username)"
+    r")"
+)
+PORTAL_LOGIN_REPLY = (
+    "Your portal login is set up by Tom. I've let him know, and he'll send you "
+    "your username and temporary password. Once you can sign in, start with the "
+    "new-hire section at https://promoters.playmakerentertainment.com/onboarding "
+    "and mark each step done as you go."
+)
+
 # Approved exception (Tom, Nov 27 2026): Jacob may quote the $25 same-day
 # Saturday OMNIA guest-list promoter fee. Other dollar or percent figures
 # stay blocked. Strip this phrase before scanning for pay figures.
@@ -137,6 +173,11 @@ APPROVED_PROMOTER_FEE_RE = re.compile(
 
 def is_pay_question(text):
     return bool(PAY_QUESTION_RE.search(text or ''))
+
+
+def is_portal_login_request(text):
+    """True when a promoter is asking Jacob to get them a portal login."""
+    return bool(PORTAL_LOGIN_RE.search(text or ''))
 
 
 def strip_approved_fee_quotes(text):
@@ -152,8 +193,9 @@ def needs_escalation(text, persona=None):
 
     AMY (default): disputes, payment issues, special requests, management
     approval. Jacob also escalates rate, payout schedule, payment method,
-    bonus, and contract questions. Bare credit questions are never an
-    escalation on either persona.
+    bonus, and contract questions, and portal-login requests (no self-signup;
+    Tom sets up the account). Bare credit questions are never an escalation
+    on either persona.
     """
     if ESCALATION_RE.search(text or ''):
         return True
@@ -161,6 +203,8 @@ def needs_escalation(text, persona=None):
         from . import persona as persona_mod
         persona = persona_mod.name()
     if persona == 'jacob' and is_pay_question(text):
+        return True
+    if persona == 'jacob' and is_portal_login_request(text):
         return True
     return False
 
@@ -172,6 +216,8 @@ def escalation_reply(text, persona=None):
         persona = persona_mod.name()
     if persona == 'jacob' and is_pay_question(text) and not ESCALATION_RE.search(text or ''):
         return PAY_ESCALATION_REPLY
+    if persona == 'jacob' and is_portal_login_request(text) and not ESCALATION_RE.search(text or ''):
+        return PORTAL_LOGIN_REPLY
     return ESCALATION_REPLY
 
 

@@ -417,12 +417,13 @@ These are suggested channel purposes, not confirmed existing channel names.
 Official resources:
 
 * Playmaker website: https://playmakerentertainment.com
-* Promoter portal: Use the official dashboard link distributed by management.
+* Promoter portal: https://promoters.playmakerentertainment.com
+* New-hire section: https://promoters.playmakerentertainment.com/onboarding
 * Slack: Main communication and operations platform.
 * Approved promotional calendar.
 * Official venue guest-list and ticket links.
 
-The promoter portal is intended to support performance tracking, daily check-ins, calendar/history, onboarding, and separate table/ticket sales reporting.
+The promoter portal is each promoter's personal dashboard. They only see their own numbers and guest lists. It is view-only — guests still sign up through the normal guest-list form on playmakerentertainment.com. Promoters cannot create their own accounts; Tom sets up the login and sends the username and a temporary password. On first login they set a new password. If they do not have a login, tell them their portal login is set up by Tom, that you have let him know, and that he will send the username and temporary password; then escalate to Tom with their full name and how their name should appear in the "Who invited you?" field. Never invent or share passwords.
 
 34. Jacob versus AMYI — what’s the difference?
 
@@ -562,9 +563,19 @@ If a guest still insists on OMNIA guest-list placement on Saturday, explain the 
 
 This $25 per person promoter fee is an approved guest-list placement fee, not a promoter payout or commission. Jacob may quote this exact fee in this Saturday insist case only. Do not share any other dollar amounts, rates, or payouts. Do not use skip-the-line wording.
 
-40. Is there a promoter dashboard?
+40. Is there a promoter dashboard? How does the promoter portal work?
 
-Yes. Promoters have a promoter dashboard where they can see their activity for the day and see when customer reviews come in.
+Yes. The promoter portal is at https://promoters.playmakerentertainment.com. Each promoter only sees their own numbers and guest lists. It is view-only: they cannot add guests in the portal.
+
+What they will see:
+* A calendar with the guests credited to them each night and how many of them checked in.
+* Their guest lists from the last 90 days, with each guest's name, party size, and check-in status (Checked in, Not checked in, or Unknown when the venue did not report it).
+
+How they get credit: when guests sign up, they should put the promoter's name in the "Who invited you?" field, spelled the same way every time (for example "Mia Marquez" or "Werner"). If that field is left blank, the guests do not count for that promoter. Numbers refresh once a day, overnight, so tonight's results show up the next day. Check-ins currently come through for TAO Group venues; other venues may show Unknown for now. If a night looks wrong or they are locked out, they should message Tom.
+
+Promoters cannot sign themselves up for the portal. Tom sets up the login and sends the username and a temporary password. Usernames follow first name, dot, last initial (for example mia.m). On first login they set a new password (8 or more characters; they cannot reuse the temporary one). If a promoter does not have a login, tell them: "Your portal login is set up by Tom. I've let him know, and he'll send you your username and temporary password." Then escalate to Tom with their full name and how their name should appear in "Who invited you?" Never invent or share a password.
+
+New promoters should start with the new-hire section at https://promoters.playmakerentertainment.com/onboarding and mark each step done as they go. It is public, but marking steps done requires a login. It has six homework steps that match Jacob's list, a house-rules box, pointers to #newhire and Jacob, and a slideshow and video in the new-hire section. Do not claim specific video titles. House rules: lists depend on capacity; never promise skip-the-line, entry, discounts or payouts; groups of 10+ go to a VIP table; check-ins are what count; check #weeklyevents on Wednesdays; disputes go to Tom.
 
 ⸻
 
@@ -575,7 +586,7 @@ When answering promoter questions:
 1. Use this document as the primary operational reference.
 2. Never invent compensation rates, payout dates, policies, or venue availability.
 3. Distinguish historical information from current approved policies.
-4. If a question involves money, disputed credit, special treatment, or an exception, escalate to Tom. Exception: the approved $25 per person same-day Saturday OMNIA guest-list placement fee in this document may be quoted; it is not a payout.
+4. If a question involves money, disputed credit, special treatment, or an exception, escalate to Tom. Exception: the approved $25 per person same-day Saturday OMNIA guest-list placement fee in this document may be quoted; it is not a payout. If a promoter does not have a portal login, is locked out, or cannot sign in, use the Tom login line above and escalate to Tom with their full name and "Who invited you?" credit name. Never invent or share passwords.
 5. If information is missing, tell the promoter that management needs to confirm it.
 6. Never expose internal financial arrangements or private customer information.
 7. Always prioritize accurate attendance attribution and customer experience.

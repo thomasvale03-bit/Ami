@@ -13,6 +13,18 @@ TOM_USER_ID = 'U0CK42KJT7E'
 NEWHIRE_CHANNEL_ID = 'C0CJZ69MPB7'
 NEWHIRE_CHANNEL_NAMES = {'newhire', 'new-hire', 'new_hire', 'new-promoters', 'newpromoters'}
 
+PORTAL_URL = 'https://promoters.playmakerentertainment.com'
+ONBOARDING_URL = 'https://promoters.playmakerentertainment.com/onboarding'
+
+
+def _portal_step(label):
+    """Point a homework item at the matching new-hire portal step."""
+    return (
+        f"Go through the matching step in the new-hire section at {ONBOARDING_URL} "
+        f"({label}), mark it done in the portal, and tell me."
+    )
+
+
 # Staged homework, 1–2 items assigned at a time. Each item is grounded in
 # the KB (first-week plan, signup process, how to promote).
 HOMEWORK = [
@@ -24,7 +36,8 @@ HOMEWORK = [
             "lists vs tickets vs tables, and how promoter attribution works: you "
             "put your own first and last name in the Promoter fields on the same "
             "form as the client. Being counted for the guest list does not mean "
-            "guaranteed check-in credit. When you're clear on that, tell me."
+            "guaranteed check-in credit. "
+            + _portal_step('how Playmaker works')
         ),
         'kb': 'First week Day 1; Q13 signup; Q20 guest lists/tickets/tables; credit policy',
     },
@@ -35,7 +48,7 @@ HOMEWORK = [
             "Review the current approved venues and the latest event calendar "
             "(check Slack / what management has shared). Don't assume an old "
             "weekly schedule is still current — availability has to be verified. "
-            "Come back and tell me which venues you're starting with."
+            + _portal_step('venue lineup and weekly nights')
         ),
         'kb': 'First week Day 2; Q18–Q19 venues and nights',
     },
@@ -46,7 +59,7 @@ HOMEWORK = [
             "Go to playmakerentertainment.com and walk through the guest-list "
             "form so you know the fields: client info, venue, date, and your "
             "Promoter first and last name. Don't submit fake customer information. "
-            "Tell me when you've walked through it."
+            + _portal_step('the sign-up form, including how to get credit')
         ),
         'kb': 'First week Day 2; Q13 and Q15 signup fields',
     },
@@ -57,8 +70,8 @@ HOMEWORK = [
             "Put together a short list of people you'd actually reach out to — "
             "personal network, Instagram, friends heading to Vegas, or other "
             "people you already know. The goal is a consistent customer base, "
-            "not spamming strangers. Send me a count or a general sense of the "
-            "list (don't share anyone's private contact details)."
+            "not spamming strangers. Don't share anyone's private contact details. "
+            + _portal_step('building a contact list')
         ),
         'kb': 'Q23 where to find clients; First week Day 3',
     },
@@ -69,7 +82,8 @@ HOMEWORK = [
             "Draft a natural first message — conversational, not a hard sell. "
             "If management has shared approved artwork or current calendar items "
             "in Slack, only use those. No outdated flyers, and don't promise "
-            "free entry or discounts. Report back with what you drafted or posted."
+            "free entry or discounts. "
+            + _portal_step('natural outreach')
         ),
         'kb': 'Q24–Q27 how to promote; First week Day 3–5',
     },
@@ -79,9 +93,9 @@ HOMEWORK = [
         'instruction': (
             "If you've signed anyone up, follow up before their night out and "
             "make sure they know the venue, the date, and to bring ID. A signup "
-            "is only the start — attendance is what matters. Tell me how "
-            "follow-ups are going. If you haven't signed anyone up yet, tell me "
-            "what's getting in the way."
+            "is only the start — attendance is what matters. If you haven't "
+            "signed anyone up yet, tell me what's getting in the way. "
+            + _portal_step('following up for attendance')
         ),
         'kb': 'Q2 promoter role; First week Day 4–7; day-one notes',
     },
@@ -93,10 +107,17 @@ INTRO_TEXT = (
     "Hey, I'm Jacob, Playmaker's new-promoter coach. I help new hires get up "
     "to speed: how the program works, signing clients up on "
     "playmakerentertainment.com, venues and nights, how to promote, and any "
-    "questions that come up. I'll also give you some homework as we go, the "
-    "same things we typically do when someone starts. If you've got questions, "
-    "ask me here. First I want to get to know you a bit — why do you want to "
-    "be a promoter?"
+    "questions that come up. You'll also get a login for the promoter portal "
+    "at https://promoters.playmakerentertainment.com. Your portal login is set "
+    "up by Tom, and he'll send you your username and temporary password. If "
+    "you don't have a login yet, tell me and I'll let him know. Once you can "
+    "sign in, start with the new-hire section at "
+    "https://promoters.playmakerentertainment.com/onboarding. It has a "
+    "slideshow and video plus advice that matches the homework I'll give you. "
+    "Mark each step done as you go. I'll also give you some homework as we "
+    "go, the same things we typically do when someone starts. If you've got "
+    "questions, ask me here. First I want to get to know you a bit — why do "
+    "you want to be a promoter?"
 )
 
 QUESTION_RE = re.compile(
@@ -149,6 +170,22 @@ def first_name(user=None):
     if first and first.lower() not in ('slackbot', 'jacob'):
         return first
     return ''
+
+
+def full_name(user=None):
+    """Promoter's full name, used as the 'Who invited you?' credit name."""
+    user = user if isinstance(user, dict) else {}
+    profile = user.get('profile') if isinstance(user.get('profile'), dict) else {}
+    real = (user.get('real_name') or profile.get('real_name')
+            or user.get('display_name') or profile.get('display_name') or '').strip()
+    if real and real.lower() not in ('slackbot', 'jacob'):
+        return real
+    return ''
+
+
+def credit_name(user=None):
+    """How the promoter's name should appear in 'Who invited you?'."""
+    return full_name(user)
 
 
 def intro_text(user=None):
