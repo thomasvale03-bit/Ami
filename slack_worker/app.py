@@ -114,7 +114,7 @@ class Router:
         if self.kind == 'channel' and self.target and not self._noticed('hello-' + self.target):
             try:
                 self.client.chat_postMessage(channel=self.target, text=(
-                    "Hey team :wave: AMY Worker here. I'll post booking updates in this channel. "
+                    "Hey team :wave: AMYI (PME ADMIN) here. I'll post booking updates in this channel. "
                     "DM me or @mention me with `help` to see what I can look up."))
                 self._mark_noticed('hello-' + self.target)
             except Exception:  # noqa: BLE001
