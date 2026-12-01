@@ -281,7 +281,7 @@ def test_rules_file_template_has_no_real_nights(tmp_path, monkeypatch):
 def test_urvenue_line_uses_the_guests_own_email():
     line, _ = urvenue.booking_line({"first_name": "Mock", "last_name": "Guest", "email": "guest@example.invalid",
                                     "male_count": 1, "female_count": 2}, "r")
-    assert " guest@example.invalid " in line and "playmaker" not in line.split("!")[0].lower()
+    assert " guest@example.invalid " in line and "playmaker" not in line.lower() and "!" not in line
 
 
 def test_zouk_ghostbar_still_not_urvenue():
@@ -295,10 +295,11 @@ def test_booking_line_format():
     line, name = urvenue.booking_line({"first_name": "Ana-María", "last_name": "O'Neil \"x\"",
                                        "email": "ana@example.com", "male_count": 2, "female_count": 3}, "ref1")
     assert name == "Ana-María O'Neil x"
-    assert line == "Ana-María O'Neil x ana@example.com 2M 3F !Playmaker Entertainment AMY ref1"
+    assert line == "Ana-María O'Neil x ana@example.com 2M 3F"
+    assert "!" not in line and "Playmaker" not in line and "+1" not in line
     line, _ = urvenue.booking_line({"first_name": "A", "last_name": "B", "email": "a@b.co",
                                     "male_count": 0, "female_count": 2}, "r")
-    assert " 2F " in line and "0M" not in line and "+1" not in line
+    assert " 2F" in line and "0M" not in line and "+1" not in line and "!" not in line
     with pytest.raises(urvenue.UrvenueError):
         urvenue.booking_line({"first_name": "A", "last_name": "B", "email": "bad", "male_count": 1}, "r")
 
