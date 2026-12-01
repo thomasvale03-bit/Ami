@@ -1004,6 +1004,13 @@ class Worker:
         from rules_engine import fallback_venues_for, venue_operates_that_night
         night_date = date.fromisoformat(night)
         if rules.is_urvenue(venue):
+            # Known-dark night (e.g. XS on Sunday): skip the urvenue add and
+            # fall through DEFAULT_ROUTING (OMNIA first, then TAO).
+            if venue in rules.URVENUE_NIGHTCLUBS and rules.venue_open_on(venue, night_date) is False:
+                return self._fallback_nightclub(
+                    ref, venue, night, night_date, request, rehearse, token, booked,
+                    Stop("retry", f"{venue} {night}: does not operate that night; nothing submitted",
+                         kind="unavailable"))
             try:
                 return self._book_urvenue(ref, venue, night, request, rehearse, token)
             except Stop as raised:
