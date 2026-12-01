@@ -62,7 +62,6 @@ def test_dec25_vegas_is_tickets_only_not_scottsdale():
     assert rules.date_tickets_only(d, "Riot House") is None
     assert rules.date_tickets_only(d, "El Hefe") is None
     assert rules.date_tickets_only(date(2026, 12, 24), "OMNIA Nightclub") is None
-    assert rules.date_tickets_only(date(2026, 12, 26), "OMNIA Nightclub") is None
 
 
 def test_tickets_only_email_is_warm_and_branded():
@@ -104,7 +103,7 @@ def test_completion_accepts_dec25_tickets_only_without_bookings():
 
 def test_completion_still_requires_other_nights():
     raw_job = dict(name="Mock Guest", email="guest@example.invalid",
-                   venues=["OMNIA Nightclub"], start_date="2026-12-25", end_date="2026-12-26",
+                   venues=["OMNIA Nightclub"], start_date="2026-12-25", end_date="2026-12-27",
                    male_count=1, female_count=2, authorization="YES",
                    submitted_at="2026-11-10T12:00:00-07:00")
     evidence = {"evidence": {"verified": True, "bookings": [],
@@ -134,30 +133,30 @@ def test_worker_sends_tickets_email_and_completes_dec25_only(tmp_path):
 
 def test_worker_skips_dec25_retries_other_nights_and_skips_mdc_on_the_25th(tmp_path):
     s, api, worker = make(tmp_path, tao=FakeTao(posted=False, dayclubs=True))
-    s.enqueue("a", raw(start_date="2026-12-25", end_date="2026-12-26",
+    s.enqueue("a", raw(start_date="2026-12-25", end_date="2026-12-27",
                        venues=["OMNIA Nightclub"]), 1)
     result = worker.run_once()
     assert result["status"] == "retry", result
     assert s.get("a")["state"] == "retry"
     reason = s.get("a")["reason"] or ""
-    assert "OMNIA Nightclub 2026-12-26" in reason
+    assert "OMNIA Nightclub 2026-12-27" in reason
     assert "2026-12-25" not in reason
-    # MDC on Dec 26 is booked (dayclubs posted); Dec 25 is tickets-only so no MDC that day.
+    # MDC on Dec 26/27 is booked (dayclubs posted); Dec 25 is tickets-only so no MDC that day.
     bookings = ((s.get("a")["metadata"].get("progress") or {}).get("bookings") or {})
     assert "Marquee Dayclub|2026-12-25" not in bookings
     assert bookings.get("Marquee Dayclub|2026-12-26", {}).get("verified") is True
-    assert worker.tao.submits == [("Guest List - Marquee Dayclub", False)]
-    ticket_mails = [m for m in api.sent if "tickets at Marquee Nightclub" in m.get("subject", "")]
+    assert bookings.get("Marquee Dayclub|2026-12-27", {}).get("verified") is True
+    ticket_mails = [m for m in api.sent if DEC25_URL in (m.get("text") or "")]
     assert len(ticket_mails) == 1
-    assert DEC25_URL in ticket_mails[0]["text"]
+    assert DEC26_OMNIA_URL in ticket_mails[0]["text"]
 
 
 def test_second_pickup_does_not_resend_tickets_email(tmp_path):
     s, api, worker = make(tmp_path, tao=FakeTao(posted=False, dayclubs=False))
-    s.enqueue("a", raw(start_date="2026-12-25", end_date="2026-12-26",
+    s.enqueue("a", raw(start_date="2026-12-25", end_date="2026-12-27",
                        venues=["OMNIA Nightclub"]), 1)
     assert worker.run_once()["status"] == "retry"
-    first = [m for m in api.sent if "tickets at Marquee Nightclub" in m.get("subject", "")]
+    first = [m for m in api.sent if DEC25_URL in (m.get("text") or "")]
     assert len(first) == 1
     # Job is due in the future after a retry; bump due so the worker can reclaim.
     row = s.get("a")
@@ -170,8 +169,78 @@ def test_second_pickup_does_not_resend_tickets_email(tmp_path):
         db.execute("UPDATE queue_jobs SET state='queued', due=?, claim_token=NULL, lease_until=NULL WHERE ref=?",
                    (now, "a"))
     assert worker.run_once()["status"] == "retry"
-    again = [m for m in api.sent if "tickets at Marquee Nightclub" in m.get("subject", "")]
+    again = [m for m in api.sent if DEC25_URL in (m.get("text") or "")]
     assert len(again) == 1
+
+
+DEC26_OMNIA_URL = (
+    "https://tickets.taogroup.com/e/omnia-las-vegas-12-26-2026/tickets"
+    "?utm_source=promoter&utm_id=68d79ff587c84397b19f00330a1e6107"
+)
+
+
+def test_dec26_omnia_is_venue_scoped_tickets_only():
+    d = date(2026, 12, 26)
+    policy = rules.date_tickets_only(d, "OMNIA Nightclub")
+    assert policy is not None
+    assert policy["venue"] == "OMNIA Nightclub"
+    assert policy["url"] == DEC26_OMNIA_URL
+    assert policy["requested_venues"] == ["OMNIA Nightclub"]
+    # Other clubs, and the MDC add-on check (no requested venue), stay bookable.
+    for venue in ("Hakkasan Nightclub", "Marquee Nightclub", "JEWEL Nightclub",
+                  "LIV Nightclub", "XS Nightclub", "TAO Nightclub",
+                  "Drai's After Hours", "Marquee Dayclub"):
+        assert rules.date_tickets_only(d, venue) is None
+    assert rules.date_tickets_only(d) is None
+    assert rules.date_tickets_only(d, "Riot House") is None
+    # Date-wide nights are unchanged.
+    assert rules.date_tickets_only(date(2026, 12, 25), "OMNIA Nightclub")["venue"] == "Marquee Nightclub"
+    assert rules.date_tickets_only(date(2026, 12, 25), "Hakkasan Nightclub") is not None
+
+
+def test_worker_sends_omnia_dec26_tickets_email_and_still_books_mdc(tmp_path):
+    s, api, worker = make(tmp_path, tao=FakeTao(posted=True, dayclubs=True))
+    s.enqueue("a", raw(start_date="2026-12-26", end_date="2026-12-26",
+                       venues=["OMNIA Nightclub"]), 1)
+    result = worker.run_once()
+    assert result["status"] == "done", result
+    assert worker.tao.submits == [("Guest List - Marquee Dayclub", False)]
+    ticket_mails = [m for m in api.sent if "tickets at OMNIA Nightclub" in m.get("subject", "")]
+    assert len(ticket_mails) == 1
+    assert DEC26_OMNIA_URL in ticket_mails[0]["text"]
+    assert "OMNIA Nightclub has tickets for sale" in ticket_mails[0]["text"]
+    bookings = ((s.get("a")["metadata"].get("evidence") or {}).get("bookings") or [])
+    assert bookings and bookings[0]["venue"] == "Marquee Dayclub"
+    assert bookings[0]["date"] == "2026-12-26"
+
+
+def test_later_omnia_dec26_tickets_email_does_not_resend_dec25(tmp_path):
+    """A job that already got the Dec 25 tickets email still gets a new
+    Dec 26 OMNIA tickets email, and the Dec 25 one is not sent again."""
+    s, api, worker = make(tmp_path, tao=FakeTao(posted=False, dayclubs=False))
+    s.enqueue("a", raw(start_date="2026-12-25", end_date="2026-12-26",
+                       venues=["OMNIA Nightclub"]), 1)
+    worker.ledger.put("a|tickets_only_notified", {
+        "via": "tickets_only_email",
+        "message_id": "gmail:prior-dec25",
+        "subject": "Your December 25 guest list request - tickets at Marquee Nightclub",
+        "dates": ["2026-12-25"],
+        "sends": 1,
+    })
+    result = worker.run_once()
+    # Both nights are tickets-only and dayclubs are closed, so this completes
+    # with the new Dec 26 tickets email only.
+    assert result["status"] == "done", result
+    dec25 = [m for m in api.sent if DEC25_URL in (m.get("text") or "")]
+    dec26 = [m for m in api.sent if DEC26_OMNIA_URL in (m.get("text") or "")]
+    assert dec25 == []
+    assert len(dec26) == 1
+    assert "tickets at OMNIA Nightclub" in dec26[0]["subject"]
+    assert DEC25_URL not in dec26[0]["text"]
+    ev = s.get("a")["metadata"]["evidence"]
+    assert ev["bookings"] == []
+    assert ev["email_receipts"][0]["kind"] == "guest"
+    assert ev["email_receipts"][0]["id"]
 
 
 def test_dec31_vegas_is_tickets_only_with_every_event_tom_is_selling():
