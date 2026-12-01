@@ -20,7 +20,7 @@ Flow:
   3. find the night on the calendar: no event tile = list not posted yet;
   4. open the event, require the "<event> - Open" status;
   5. "+ Add Guest" -> General List, owner Thomas Vale, one textarea line
-     `Name email 2M 3F !internal comment` -> "Add Guests";
+     `Name email 2M 3F` (no phone, no comment) -> "Add Guests";
   6. re-read the list and require the guest's row.
 
 Everything before the final click raises an UrvenueError subclass (nothing
@@ -196,8 +196,9 @@ EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 
 
 def booking_line(guest, ref):
-    """One textarea line: `Name email 2M 3F !comment` (urvenue's own format;
-    the comment must come last). No phone number, no guest message."""
+    """One textarea line: `Name email 2M 3F` (urvenue's own format).
+    No phone number, no guest message, no internal comment. `ref` is kept so
+    existing call sites stay unchanged."""
     name = clean_name(guest.get("first_name"), guest.get("last_name"))
     if not name:
         raise UrvenueError("guest name is empty after cleaning")
@@ -208,8 +209,7 @@ def booking_line(guest, ref):
     if male < 0 or female < 0 or male + female < 1:
         raise UrvenueError("party counts invalid")
     counts = " ".join(x for x in ((f"{male}M" if male else ""), (f"{female}F" if female else "")) if x)
-    comment = re.sub(r"[^A-Za-z0-9 :._-]", "", f"Playmaker Entertainment AMY {ref}")[:80]
-    return f"{name} {email} {counts} !{comment}", name
+    return f"{name} {email} {counts}", name
 
 
 def parse_label_year(mon, header_month, header_year):

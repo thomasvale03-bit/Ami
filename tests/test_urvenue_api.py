@@ -214,8 +214,8 @@ def test_api_books_and_verifies_without_posting_twice(api_env, monkeypatch):
 
 
 def test_api_posts_even_when_already_on_the_list(api_env, monkeypatch):
-    """Always POST guestlist/mylist, even if a matching name / ref / AMY
-    comment is already on dayview."""
+    """Always POST guestlist/mylist, even if a matching name or ref is
+    already on dayview."""
     opener = FakeOpener(_script(chats=[_chat()], second_chats=[_chat()]))
     _install(monkeypatch, opener)
     result = urvenue.add_guest("XS Nightclub", NIGHT, GUEST, ref=REF)
@@ -242,7 +242,7 @@ def test_shared_email_different_name_is_not_a_duplicate(api_env, monkeypatch):
     }
     opener = FakeOpener(_script(chats=[existing], second_chats=[existing, _chat(
         partyname="Obed Vale",
-        original="Obed Vale thomas.vale03@gmail.com 3M 3F !Playmaker Entertainment AMY testref001",
+        original="Obed Vale thomas.vale03@gmail.com 3M 3F",
         email="thomas.vale03@gmail.com",
         message="Obed Vale with guests (3M 3F)",
         expected={"males": 3, "females": 3, "unspecified": 0, "guests": 6},
