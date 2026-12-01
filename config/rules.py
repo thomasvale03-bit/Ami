@@ -688,6 +688,11 @@ def date_tickets_only_map():
     A single venue+url night (e.g. Dec 25 -> Marquee) keeps that shape.
     A tickets list (e.g. New Year's Eve) holds every event Tom is selling,
     each with a display label and URL. Scottsdale venues are never included.
+
+    Optional requested_venues: the policy applies only when the guest asked
+    for one of those clubs (e.g. OMNIA Dec 26 is tickets-only; other clubs
+    on that date still take a guest list). Omit it for a date-wide night
+    such as Dec 25 or NYE.
     """
     from pathlib import Path
     import json
@@ -726,14 +731,24 @@ def date_tickets_only_map():
         name = normalize_venue_name(spec.get("venue")) if spec.get("venue") else ""
         url = str(spec.get("url") or "").strip()
         key = str(day)[:10]
+        applies = []
+        for v in (spec.get("requested_venues") or []):
+            if not isinstance(v, str) or not v.strip():
+                continue
+            applies.append(normalize_venue_name(v) or v.strip())
         if parsed:
-            out[key] = {"tickets": parsed}
+            entry = {"tickets": parsed}
+            if applies:
+                entry["requested_venues"] = applies
+            out[key] = entry
             continue
         if not url.startswith("https://"):
             continue
         entry = {"url": url}
         if name:
             entry["venue"] = name
+        if applies:
+            entry["requested_venues"] = applies
         out[key] = entry
     return out
 
@@ -742,17 +757,27 @@ def date_tickets_only(date_obj, requested_venue=None):
     """Tickets-only policy for this Vegas night, or None.
 
     Returns None when there is no policy or the requested venue is
-    Scottsdale / not a Vegas club. With no requested_venue (e.g. skipping
-    a Marquee Dayclub add-on), a matching date still returns the policy.
+    Scottsdale / not a Vegas club. A policy with requested_venues applies
+    only to those clubs; with no requested_venue (e.g. the Marquee Dayclub
+    add-on check) a scoped policy returns None so other clubs that night
+    can still be booked. Date-wide nights (Dec 25, NYE) still match with
+    or without a requested venue.
     """
     key = date_obj.isoformat() if hasattr(date_obj, "isoformat") else str(date_obj)[:10]
     policy = date_tickets_only_map().get(key)
     if not policy:
         return None
+    applies = policy.get("requested_venues") or []
     if requested_venue:
         if is_scottsdale(requested_venue):
             return None
         canon = normalize_venue_name(requested_venue)
         if not (is_known_vegas_venue(canon) or is_open_venue_placeholder(requested_venue)):
             return None
+        if applies and canon not in applies:
+            return None
+    elif applies:
+        # Venue-scoped night: do not treat the whole date as tickets-only
+        # (Marquee Dayclub add-on and other clubs stay bookable).
+        return None
     return policy

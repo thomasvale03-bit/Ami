@@ -213,6 +213,10 @@ def validate_completion(raw, metadata, require_team_receipt=True):
             # Closed nightclubs / Drai's / urvenue nightclubs stay so fallback can cover them.
             expected = {(v, n) for v, n in expected
                         if rules.keep_requested_night(v, date.fromisoformat(n))}
+        # Nights on the request itinerary (before tickets-only is stripped),
+        # so a Marquee Dayclub add-on on a tickets-only nightclub date is still
+        # accepted (e.g. OMNIA Dec 26 is tickets-only; MDC that day is not).
+        itinerary_nights = {night for _v, night in expected}
         if getattr(rules, 'date_tickets_only', None):
             # Tickets-only Vegas nights are emailed a ticket link instead of
             # booked, so they are not required on a completion receipt.
@@ -229,7 +233,7 @@ def validate_completion(raw, metadata, require_team_receipt=True):
             return {'venue_changes': []}
         if not records:
             raise Conflict('Actual booking/order records required')
-        requested_nights = {night for _v, night in expected}
+        requested_nights = itinerary_nights
         actual = set()
         fallbacks = []
         drais = any(rules.is_drais(v) for v in venues)
