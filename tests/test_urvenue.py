@@ -444,6 +444,57 @@ def test_browser_navigates_months_and_detects_unposted(site_browser):
         site.__exit__()
 
 
+def test_calendar_changed_detects_header_or_labels():
+    assert urvenue._calendar_changed(
+        "November 2026", ["Nov 30", "Dec 1"],
+        {"t": "December 2026"}, [{"t": "Nov 30"}, {"t": "Dec 1"}])
+    assert not urvenue._calendar_changed(
+        "November 2026", ["Nov 30"],
+        {"t": "November 2026"}, [{"t": "Nov 30"}])
+
+
+def test_find_event_tile_when_next_month_already_in_opening_grid(site_browser):
+    """Live failure Nov 30 2026 (XS Dec 6): the calendar opened on the week of
+    Mon Nov 30, which already includes Sun Dec 6, so clicking next does not
+    change the date labels (December 1st is already in view). Events outside
+    the header month are hidden until the header itself changes. Must not
+    raise 'calendar did not move'."""
+    start, mock = site_browser
+    ev = {"2026-12-06": {"name": "Sunday", "status": "Open", "hours": "10:30pm to 4:00am"}}
+    site = start({("79", "1115"): ("XS Nightclub", ev)},
+                 start="2026-11-30", header_month_events_only=True)
+    try:
+        from playwright.sync_api import sync_playwright
+        import tao_portal
+        with sync_playwright() as p:
+            closable, page = tao_portal._browser_page(p)
+            try:
+                urvenue.open_calendar(page, "XS Nightclub")
+                hdr, labels = urvenue._labels(page)
+                assert date(2026, 12, 6) in [lab["date"] for lab in labels]
+                tile = urvenue.find_event_tile(page, date(2026, 12, 6))
+                assert tile and "Sunday" in (tile.get("text") or "")
+            finally:
+                closable.close()
+    finally:
+        site.__exit__()
+
+
+def test_browser_adds_night_already_on_opening_week_grid(site_browser, tmp_path):
+    """Same opening grid as the live XS Dec 6 add: start Mon Nov 30, book Sun Dec 6."""
+    start, mock = site_browser
+    ev = {"2026-12-06": {"name": "Sunday", "status": "Open", "hours": "10:30pm to 4:00am"}}
+    site = start({("79", "1115"): ("XS Nightclub", ev)},
+                 start="2026-11-30", header_month_events_only=True)
+    try:
+        out = urvenue.add_guest("XS Nightclub", date(2026, 12, 6), GUEST, ref="dec6",
+                                screenshot_path=str(tmp_path / "d6.png"), before_submit=lambda: None)
+        assert out["verified"] and "Mock Guest" in out["row"]
+        assert out.get("via") == "browser"
+    finally:
+        site.__exit__()
+
+
 def test_browser_closed_event_and_wrong_venue(site_browser):
     start, mock = site_browser
     site = start({("79", "1115"): ("XS Nightclub", {"2026-11-27": {"name": "Two Friends", "status": "Closed",

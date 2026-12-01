@@ -30,7 +30,7 @@ table{margin-top:10px}
 """
 
 
-def calendar_html(venue, acct, vid, events, start):
+def calendar_html(venue, acct, vid, events, start, header_month_events_only=False):
     return f"""<html><head><style>{STYLE}</style></head><body>
 <div id=side><div>URGUESTLIST</div><div>LIV LAS VEGAS</div><div>Thomas Vale</div></div>
 <div id=top><span>Day View</span><span id=switch>{venue}</span>
@@ -39,6 +39,7 @@ def calendar_html(venue, acct, vid, events, start):
 <div id=grid></div></div>
 <script>
 const EVENTS = {json.dumps(events)};
+const HEADER_MONTH_EVENTS_ONLY = {json.dumps(header_month_events_only)};
 const VENUES = window.__VENUES || [];
 let start = new Date('{start}T12:00:00');
 const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
@@ -56,7 +57,8 @@ function render(){{
     const l = document.createElement('span'); l.className='lab'; l.innerText = MON[d.getMonth()] + ' ' + d.getDate();
     c.appendChild(l);
     const ev = EVENTS[iso(d)];
-    if (ev) {{
+    const sameMonth = d.getMonth() === hm.getMonth() && d.getFullYear() === hm.getFullYear();
+    if (ev && (!HEADER_MONTH_EVENTS_ONLY || sameMonth)) {{
       const e = document.createElement('div'); e.className='ev'; e.innerText = ev.name;
       const y = String(d.getFullYear()).slice(2), m = String(d.getMonth()+1).padStart(2,'0'), dd = String(d.getDate()).padStart(2,'0');
       e.onclick = () => {{ location.href = '/2/{acct}/{vid}/guestlist/dayview/' + y + m + dd + '/0'; }};
@@ -184,8 +186,9 @@ document.getElementById('signin').onclick = () => {{
 class Site:
     """venues: {(acct, vid): (venue label, {iso: {name,status,hours,rows}})}"""
 
-    def __init__(self, venues, start="2026-11-16", require_login=False):
+    def __init__(self, venues, start="2026-11-16", require_login=False, header_month_events_only=False):
         self.venues, self.start, self.require_login = venues, start, require_login
+        self.header_month_events_only = header_month_events_only
         site = self
 
         class H(BaseHTTPRequestHandler):
@@ -213,7 +216,7 @@ class Site:
                         ev = events.get(night.isoformat())
                         if ev:
                             return self._send(event_html(label, ev, night))
-                    return self._send(calendar_html(label, key[0], key[1], events, site.start))
+                    return self._send(calendar_html(label, key[0], key[1], events, site.start, site.header_month_events_only))
                 return self._send("<html><body>?</body></html>", 404)
 
             def _send(self, body, code=200):
