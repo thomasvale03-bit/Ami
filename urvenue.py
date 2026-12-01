@@ -3,12 +3,15 @@ LIV, LIV Beach, XS, Encore Beach Club and Encore Beach Club At Night
 (Thomas, Nov 21 2026).
 
 Flow:
-  XS Nightclub uses the worker browser path (the Add Guests UI that booked
-  the Nov 21 2026 sign-ups such as UV-85AC15BD). The UrGuestlist API rejects
-  XS adds with a bogus 1969-12-31 cutoff and does not save the row.
-  Other urvenue venues try the API first (https://api.urvenue.me, UrGuestlist
-  system id 4): sign in with URVENUE_EMAIL / URVENUE_PASSWORD, GET
-  guestlist/dayview, POST guestlist/mylist, then re-read dayview to confirm.
+  XS Nightclub, LIV Nightclub, and LIV Beach (LIV Dayclub normalizes to
+  LIV Beach) use the worker browser path (the Add Guests UI that booked
+  the Nov 21 2026 sign-ups such as UV-85AC15BD). The UrGuestlist API
+  rejects XS adds with a bogus 1969-12-31 cutoff and does not save the
+  row; LIV is booked the same way. Other urvenue venues (Encore Beach
+  Club and Encore Beach Club At Night) try the API first
+  (https://api.urvenue.me, UrGuestlist system id 4): sign in with
+  URVENUE_EMAIL / URVENUE_PASSWORD, GET guestlist/dayview, POST
+  guestlist/mylist, then re-read dayview to confirm.
   A sign-up is always added, even if a matching name is already on the
   list (Thomas, Nov 23 2026: never consider duplicates).
   URVENUE_API_DISABLE=true skips the API and uses the browser. On an API
@@ -965,8 +968,10 @@ def api_enabled():
 
 
 # XS API adds are rejected with a bogus 1969-12-31 cutoff and nothing is saved
-# (Dec 2026). Book XS the way the Nov 21 bookings worked: the worker browser.
-BROWSER_PATH_VENUES = frozenset({"XS Nightclub"})
+# (Dec 2026). Book XS, LIV Nightclub, and LIV Beach (including LIV Dayclub,
+# which normalizes to LIV Beach) the way the Nov 21 bookings worked: the
+# worker browser. Encore stays on the API path.
+BROWSER_PATH_VENUES = frozenset({"XS Nightclub", "LIV Nightclub", "LIV Beach"})
 
 
 def uses_api_path(venue):
@@ -1257,8 +1262,9 @@ def add_guest_api(venue, night, guest, *, ref, rehearse=False, screenshot_path=N
 
 def add_guest(venue, night, guest, *, ref, rehearse=False, screenshot_path=None, before_submit=None):
     """Sign `guest` up on `venue`'s urvenue list for `night` (a date).
-    XS Nightclub uses the worker browser (Add Guests UI). Other venues try
-    the UrGuestlist API first, then the browser. rehearse=True stops
+    XS Nightclub, LIV Nightclub, and LIV Beach use the worker browser
+    (Add Guests UI). Encore venues try the UrGuestlist API first, then
+    the browser. rehearse=True stops
     before saving. SubmissionUncertain is never retried on the other path
     (no blind resubmit)."""
     if venue not in VENUES:
