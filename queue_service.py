@@ -298,6 +298,10 @@ def validate_completion(raw, metadata, require_team_receipt=True):
                                   'order_id': record.get('order_id')})
         if actual != expected:
             raise Conflict('All exact source venue/date records required; incomplete jobs stay active/manual')
+        if evidence.get('confirmation_deferred') is True:
+            if evidence.get('email_receipts'):
+                raise Conflict('confirmation_deferred conflicts with email receipts')
+            return {'venue_changes': venue_changes}
         if not drais or evidence.get('email_receipts') or fallbacks:
             receipts = evidence.get('email_receipts')
             if not isinstance(receipts, list) or not receipts or any(not isinstance(r, dict) or not r.get('id') for r in receipts):
@@ -472,6 +476,18 @@ def handle(method, url, headers, payload, *, s=None, now=None):
             job_tracker.update(ref, queue_owned=True, status='done', done_at=now)
             if payload.get('alert', True) is not False:
                 _dispatch_alert(s, ref, now)
+            return 200, row
+        if method == 'POST' and path.startswith('/queue/owner-add-night/'):
+            if not isinstance(payload, dict):
+                raise Conflict('JSON object required')
+            parent_ref = unquote(path[len('/queue/owner-add-night/'):])
+            row = s.owner_add_night(parent_ref, payload.get('owner_approval'), now,
+                                    payload.get('venue'), payload.get('date'))
+            import job_tracker
+            raw = row['raw']
+            job_tracker.record(row['ref'], guest=raw.get('name', ''), email=raw.get('email', ''),
+                               venue=raw.get('venues', []), dates=[raw.get('start_date', '')])
+            job_tracker.update(row['ref'], queue_owned=True, status='queue:' + row['state'])
             return 200, row
         if method == 'POST' and path.startswith('/queue/owner-close/'):
             if not isinstance(payload, dict):

@@ -865,3 +865,64 @@ def test_drais_night_party_email_only_uses_per_night_counts(tmp_path):
     assert parties[("Drai's After Hours", '2026-11-22')] == {'male_count': 0, 'female_count': 2}
     assert any("Sat 2026-11-21 (1F 0M)" in p['text'] for p in api.sent if p['to'].startswith('team@'))
 
+
+
+def test_owner_add_night_books_second_club_skips_mdc_and_defers_email(tmp_path):
+    """A Sunday already booked at TAO can still get an OMNIA add-night job.
+    The worker must not treat TAO as filling the night, must not add MDC,
+    and must complete without sending confirmation emails."""
+    s, api, worker = make(tmp_path, tao=FakeTao(dayclubs=True))
+    parent = raw(start_date='2026-12-03', end_date='2026-12-06',
+                 venues=['XS Nightclub', 'OMNIA Nightclub', 'TAO Nightclub'])
+    s.enqueue('parent', parent, NOW)
+    worker.ledger.put(bw.night_key('parent', 'TAO Nightclub', '2026-12-06'), {
+        'state': 'booked',
+        'record': {'verified': True, 'venue': 'TAO Nightclub', 'date': '2026-12-06',
+                   'order_id': 'TAO-KEEP', 'party': {'male_count': 1, 'female_count': 2}},
+        'meta': {'event': 'Ritual Sundays'},
+    })
+    code, claimed = api.claim()
+    assert code == 200 and claimed['jobs'][0]['ref'] == 'parent'
+    api.update('parent', claimed['jobs'][0]['claim_token'], 'uncertain', {}, 'already booked TAO')
+    code, row = api._h('POST', '/queue/owner-add-night/parent', {
+        'owner_approval': 'pt1381u', 'venue': 'OMNIA Nightclub', 'date': '2026-12-06'})
+    assert code == 200, row
+    child_ref = row['ref']
+    result = worker.run_once()
+    assert result['status'] == 'done', result
+    child = s.get(child_ref)
+    assert child['state'] == 'done'
+    bookings = child['metadata']['evidence']['bookings']
+    assert [b['venue'] for b in bookings] == ['OMNIA Nightclub']
+    assert bookings[0]['order_id'] == 'ORDER-1'
+    assert child['metadata']['evidence'].get('confirmation_deferred') is True
+    assert 'email_receipts' not in child['metadata']['evidence']
+    assert api.sent == []
+    # Only OMNIA was submitted, not TAO and not Marquee Dayclub.
+    assert worker.tao.submits == [('Guest List - OMNIA Nightclub', False)]
+    # Parent job was not reopened or completed.
+    assert s.get('parent')['state'] == 'submission_uncertain'
+
+
+def test_owner_add_night_reuses_existing_same_venue_and_does_not_resubmit(tmp_path):
+    s, api, worker = make(tmp_path, tao=FakeTao(dayclubs=True))
+    parent = raw(start_date='2026-12-06', end_date='2026-12-06', venues=['OMNIA Nightclub'])
+    s.enqueue('parent', parent, NOW)
+    worker.ledger.put(bw.night_key('parent', 'OMNIA Nightclub', '2026-12-06'), {
+        'state': 'booked',
+        'record': {'verified': True, 'venue': 'OMNIA Nightclub', 'date': '2026-12-06',
+                   'order_id': 'ALREADY', 'party': {'male_count': 1, 'female_count': 2}},
+        'meta': {'event': 'DESEO'},
+    })
+    code, claimed = api.claim()
+    assert code == 200 and claimed['jobs'][0]['ref'] == 'parent'
+    api.update('parent', claimed['jobs'][0]['claim_token'], 'uncertain', {}, 'already booked OMNIA')
+    code, row = api._h('POST', '/queue/owner-add-night/parent', {
+        'owner_approval': 'pt1381u', 'venue': 'OMNIA Nightclub', 'date': '2026-12-06'})
+    assert code == 200, row
+    result = worker.run_once()
+    assert result['status'] == 'done', result
+    bookings = s.get(row['ref'])['metadata']['evidence']['bookings']
+    assert bookings[0]['order_id'] == 'ALREADY'
+    assert worker.tao.submits == []
+    assert api.sent == []
