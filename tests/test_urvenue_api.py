@@ -198,7 +198,7 @@ def test_pick_list_item_prefers_general_list():
 def test_api_books_and_verifies_without_posting_twice(api_env, monkeypatch):
     opener = FakeOpener(_script(chats=[], second_chats="added"))
     _install(monkeypatch, opener)
-    result = urvenue.add_guest("XS Nightclub", NIGHT, GUEST, ref=REF)
+    result = urvenue.add_guest("Encore Beach Club", NIGHT, GUEST, ref=REF)
     assert result["verified"] is True
     assert result["via"] == "api"
     assert result["list_item"] == "General List"
@@ -218,7 +218,7 @@ def test_api_posts_even_when_already_on_the_list(api_env, monkeypatch):
     already on dayview."""
     opener = FakeOpener(_script(chats=[_chat()], second_chats=[_chat()]))
     _install(monkeypatch, opener)
-    result = urvenue.add_guest("XS Nightclub", NIGHT, GUEST, ref=REF)
+    result = urvenue.add_guest("Encore Beach Club", NIGHT, GUEST, ref=REF)
     assert result["verified"] is True
     assert result["via"] == "api"
     assert sum(1 for c in opener.calls if c["path"].endswith("/guestlist/mylist/json/")) == 1
@@ -248,7 +248,7 @@ def test_shared_email_different_name_is_not_a_duplicate(api_env, monkeypatch):
         expected={"males": 3, "females": 3, "unspecified": 0, "guests": 6},
     )]))
     _install(monkeypatch, opener)
-    result = urvenue.add_guest("XS Nightclub", NIGHT, guest, ref=REF)
+    result = urvenue.add_guest("Encore Beach Club", NIGHT, guest, ref=REF)
     assert result["verified"] is True
     assert result["via"] == "api"
     assert "Obed Vale" in result["row"]
@@ -262,7 +262,7 @@ def test_invalid_login_does_not_fall_back(api_env, monkeypatch):
     called = []
     monkeypatch.setattr(urvenue, "add_guest_browser", lambda *a, **k: called.append(1) or {})
     with pytest.raises(urvenue.LoginUnavailable):
-        urvenue.add_guest("XS Nightclub", NIGHT, GUEST, ref=REF)
+        urvenue.add_guest("Encore Beach Club", NIGHT, GUEST, ref=REF)
     assert called == []
 
 
@@ -296,7 +296,7 @@ def test_missing_row_after_post_is_uncertain_and_not_retried(api_env, monkeypatc
     called = []
     monkeypatch.setattr(urvenue, "add_guest_browser", lambda *a, **k: called.append(1) or {})
     with pytest.raises(urvenue.SubmissionUncertain):
-        urvenue.add_guest("XS Nightclub", NIGHT, GUEST, ref=REF)
+        urvenue.add_guest("Encore Beach Club", NIGHT, GUEST, ref=REF)
     assert called == []
     assert sum(1 for c in opener.calls if c["path"].endswith("/guestlist/mylist/json/")) == 1
 
@@ -307,7 +307,7 @@ def test_post_http_error_is_uncertain_not_browser(api_env, monkeypatch):
     called = []
     monkeypatch.setattr(urvenue, "add_guest_browser", lambda *a, **k: called.append(1) or {})
     with pytest.raises(urvenue.SubmissionUncertain):
-        urvenue.add_guest("XS Nightclub", NIGHT, GUEST, ref=REF)
+        urvenue.add_guest("Encore Beach Club", NIGHT, GUEST, ref=REF)
     assert called == []
 
 
@@ -320,7 +320,7 @@ def test_password_and_keys_never_appear_in_errors(api_env, monkeypatch):
     opener = FakeOpener(handler)
     _install(monkeypatch, opener)
     with pytest.raises(urvenue.LoginUnavailable) as exc:
-        urvenue.add_guest("XS Nightclub", NIGHT, GUEST, ref=REF)
+        urvenue.add_guest("Encore Beach Club", NIGHT, GUEST, ref=REF)
     msg = str(exc.value)
     assert "dummy-password-not-real" not in msg
     assert "<redacted>" in msg or "login failed" in msg.lower()
@@ -339,7 +339,24 @@ def test_api_disable_uses_browser_only(api_env, monkeypatch):
 def test_rehearse_does_not_post(api_env, monkeypatch):
     opener = FakeOpener(_script(chats=[]))
     _install(monkeypatch, opener)
-    result = urvenue.add_guest("XS Nightclub", NIGHT, GUEST, ref=REF, rehearse=True)
+    result = urvenue.add_guest("Encore Beach Club", NIGHT, GUEST, ref=REF, rehearse=True)
     assert result["rehearsal"] is True
     assert result["via"] == "api"
     assert not any(c["path"].endswith("/guestlist/mylist/json/") for c in opener.calls)
+
+
+def test_xs_uses_browser_path_not_api(api_env, monkeypatch):
+    """XS is booked in the worker browser, not the API that returns the 1969 cutoff."""
+    opener = FakeOpener(lambda *a, **k: (_ for _ in ()).throw(AssertionError("XS must not call the API")))
+    _install(monkeypatch, opener)
+    monkeypatch.setattr(urvenue, "add_guest_browser", lambda *a, **k: {"verified": True, "via": "browser"})
+    result = urvenue.add_guest("XS Nightclub", NIGHT, GUEST, ref=REF)
+    assert result["via"] == "browser"
+    assert opener.calls == []
+
+
+def test_uses_api_path_skips_xs_only(api_env):
+    assert urvenue.uses_api_path("XS Nightclub") is False
+    assert "XS Nightclub" in urvenue.BROWSER_PATH_VENUES
+    assert urvenue.uses_api_path("Encore Beach Club") is True
+    assert urvenue.uses_api_path("LIV Nightclub") is True
