@@ -707,7 +707,8 @@ class Worker:
             # Only the first partial confirmation goes out early; nights booked
             # later wait until the whole request is done (one Updated email).
             confirmation = None
-            if bookings and not drais and not already:
+            if bookings and not drais and not already and not (
+                    (job.get("metadata") or {}).get("skip_emails") or self._add_night_meta(job)):
                 receipts = self._send_emails(job, ref, token, raw, bookings, drais=False,
                                              pending=[(v, n) for v, n, _ in waiting])
                 confirmation = next((r["id"] for r in receipts if r["kind"] == "guest"), None)
@@ -744,8 +745,14 @@ class Worker:
         evidence = {"verified": True, "worker": "railway", "bookings": [b["record"] for b in bookings]}
         if tickets_only:
             evidence["tickets_only"] = tickets_only
-        evidence["email_receipts"] = self._send_emails(job, ref, token, raw, bookings, drais=drais)
-        code, body = self.api.update(ref, token, "complete", {"evidence": evidence}, "Booked by Railway worker")
+        skip_emails = bool((job.get("metadata") or {}).get("skip_emails") or self._add_night_meta(job))
+        if skip_emails:
+            evidence["confirmation_deferred"] = True
+            reason = "Added night; confirmation deferred"
+        else:
+            evidence["email_receipts"] = self._send_emails(job, ref, token, raw, bookings, drais=drais)
+            reason = "Booked by Railway worker"
+        code, body = self.api.update(ref, token, "complete", {"evidence": evidence}, reason)
         if code != 200:
             raise Stop("manual", f"Booked and emailed but completion refused (HTTP {code}: "
                        f"{(body or {}).get('error') if isinstance(body, dict) else body}); DO NOT rebook",
@@ -772,22 +779,46 @@ class Worker:
         self._tickets_only = []
         self.tao.reset()
         nights = source_nights(raw)
+        add = self._add_night_meta(job)
+        parent_ref = (job.get("metadata") or {}).get("parent_ref") or job["ref"]
+        if add and add.get("venue") and add.get("date"):
+            nights = [(add["venue"], add["date"])]
         for venue, night in nights:
             key = night_key(job["ref"], venue, night)
+            parent_key = night_key(parent_ref, venue, night)
             saved = progress.get(f"{venue}|{night}") or (self.ledger.get(key) or {}).get("record")
+            if not (saved and saved.get("verified")) and parent_ref != job["ref"]:
+                saved = (self.ledger.get(parent_key) or {}).get("record")
+                if saved and saved.get("verified"):
+                    key = parent_key
             if saved and saved.get("verified"):
                 out.append({"record": saved, "meta": (self.ledger.get(key) or {}).get("meta", {})})
                 continue
-            if not rehearse and (self.ledger.get(key) or {}).get("state") == "submitting":
+            submitting = (self.ledger.get(key) or {}).get("state") == "submitting"
+            if not submitting and parent_ref != job["ref"]:
+                submitting = (self.ledger.get(parent_key) or {}).get("state") == "submitting"
+            if not rehearse and submitting:
                 raise Stop("uncertain", f"{venue} {night}: a submit started earlier with no confirmed result; "
                            "check TAO/Speakeasy before any resubmit")
             # A nightclub already booked this date (requested or fallback)
             # fills that nightclub slot; a dayclub on the same date is separate.
+            # Owner add-night jobs may book an additional venue on a night that
+            # already has a different club, and only skip the exact venue+date.
             if rules.is_nightclub(venue):
-                existing = self._existing_night_booking(job["ref"], night, out)
+                if add:
+                    existing = self._existing_venue_booking(
+                        [job["ref"], parent_ref], venue, night, out)
+                else:
+                    existing = self._existing_night_booking(job["ref"], night, out)
                 if existing and rules.is_nightclub((existing.get("record") or {}).get("venue")):
-                    out.append(existing)
-                    continue
+                    if add:
+                        ev = (existing.get("record") or {}).get("venue")
+                        if ev == venue:
+                            out.append(existing)
+                            continue
+                    else:
+                        out.append(existing)
+                        continue
             policy = rules.date_tickets_only(date.fromisoformat(night), venue)
             if policy:
                 tickets = list(policy.get("tickets") or [])
@@ -804,10 +835,15 @@ class Worker:
                 raise Stop("manual", "Requested venue stays manual")
             override = rules.date_venue_override(date.fromisoformat(night), venue)
             if override:
-                existing = self._existing_night_booking(job["ref"], night, out)
+                if add:
+                    existing = self._existing_venue_booking(
+                        [job["ref"], parent_ref], venue, night, out)
+                else:
+                    existing = self._existing_night_booking(job["ref"], night, out)
                 if existing and rules.is_nightclub((existing.get("record") or {}).get("venue")):
-                    out.append(existing)
-                    continue
+                    if not add or (existing.get("record") or {}).get("venue") == venue:
+                        out.append(existing)
+                        continue
                 try:
                     item = self._book_tao(job["ref"], override, night, request, rehearse, token, partial=False)
                 except Stop as stop:
@@ -872,7 +908,8 @@ class Worker:
                     continue
             if item:
                 out.append(item)
-        self._add_marquee_dayclub(job["ref"], nights, request, rehearse, token, out)
+        if not (add or (job.get("metadata") or {}).get("skip_marquee")):
+            self._add_marquee_dayclub(job["ref"], nights, request, rehearse, token, out)
         return out
 
     def _add_marquee_dayclub(self, ref, nights, request, rehearse, token, out):
@@ -925,6 +962,27 @@ class Worker:
                     rec.get("order_id") or rec.get("system")):
                 return {"record": rec, "meta": (entry or {}).get("meta") or {}}
         return None
+
+
+    def _existing_venue_booking(self, refs, venue, night, booked=None):
+        """Reuse a verified booking of this exact venue and date across refs."""
+        for item in booked or []:
+            rec = item.get("record") or {}
+            if rec.get("verified") and rec.get("date") == night and rec.get("venue") == venue and (
+                    rec.get("order_id") or rec.get("system")):
+                return item
+        for ref in dict.fromkeys(r for r in (refs or []) if r):
+            entry = self.ledger.get(night_key(ref, venue, night)) or {}
+            rec = entry.get("record") or {}
+            if rec.get("verified") and rec.get("venue") == venue and rec.get("date") == night and (
+                    rec.get("order_id") or rec.get("system")):
+                return {"record": rec, "meta": entry.get("meta") or {}}
+        return None
+
+    def _add_night_meta(self, job):
+        meta = job.get("metadata") or {}
+        add = meta.get("add_night")
+        return add if isinstance(add, dict) else None
 
     def _previous_nightclub(self, night, booked):
         prev = (date.fromisoformat(night) - timedelta(days=1)).isoformat()

@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from datetime import date
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import sqlite3
@@ -284,6 +285,77 @@ class Store:
                 "UPDATE queue_jobs SET raw=?,state='queued',reason=?,metadata=?,updated=?,due=?,claim_token=NULL WHERE ref=?",
                 (json.dumps(raw), 'Owner requeue ' + approval[:200], json.dumps(meta), now, now, ref))
         return self.get(ref)
+
+    def owner_add_night(self, parent_ref, approval, now, venue, date_str, skip_emails=True):
+        """Owner-approved: enqueue ONE additional venue/date for an existing
+        request without reopening the parent job or rebooking its other nights.
+
+        The child job is queued immediately. Confirmation email is deferred
+        (skip_emails) so one complete guest confirmation can go out later.
+        Marquee Dayclub is not added on the child job.
+        """
+        approval = str(approval or "").strip()
+        if not approval:
+            raise Conflict("owner approval (message id) required")
+        venue_in = str(venue or "").strip()
+        date_in = str(date_str or "").strip()
+        if not venue_in or not date_in:
+            raise Conflict("venue and date (YYYY-MM-DD) required")
+        try:
+            night = date.fromisoformat(date_in)
+        except ValueError:
+            raise Conflict("date must be YYYY-MM-DD")
+        from config import rules
+        venue = rules.normalize_venue_name(venue_in)
+        if not rules.is_known_vegas_venue(venue):
+            raise Conflict("Unsupported venue")
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM queue_jobs WHERE ref=?", (parent_ref,)).fetchone()
+            if row is None:
+                raise Conflict("Unknown job")
+            raw = json.loads(row["raw"])
+            try:
+                start, end = date.fromisoformat(raw["start_date"]), date.fromisoformat(raw["end_date"])
+            except (KeyError, TypeError, ValueError):
+                raise Conflict("Parent job is missing a valid date range")
+            if night < start or night > end:
+                raise Conflict("Add-night date is outside the parent request range")
+            slug = re.sub(r"[^a-z0-9]+", "", venue.lower())[:16]
+            child_ref = f"{parent_ref}-add-{night.strftime('%Y%m%d')}-{slug}"
+            existing = db.execute("SELECT * FROM queue_jobs WHERE ref=?", (child_ref,)).fetchone()
+            if existing:
+                if existing["state"] in ("queued", "retry"):
+                    return self.decode(existing)
+                raise Conflict(f"Add-night job already exists ({existing['state']})")
+            child_raw = dict(raw)
+            child_raw["venues"] = [venue]
+            child_raw["start_date"] = night.isoformat()
+            child_raw["end_date"] = night.isoformat()
+            child_raw.pop("itinerary", None)
+            meta = {
+                "parent_ref": parent_ref,
+                "add_night": {"venue": venue, "date": night.isoformat()},
+                "skip_marquee": True,
+                "skip_emails": bool(skip_emails),
+                "owner_add_night": {
+                    "approval": approval[:200],
+                    "at": now,
+                    "parent_ref": parent_ref,
+                    "venue": venue,
+                    "date": night.isoformat(),
+                },
+            }
+            insert_sql = (
+                "INSERT INTO queue_jobs(ref,raw,state,created,updated,due,reason,metadata) "
+                "VALUES(?,?,?,?,?,?,?,?)"
+            )
+            db.execute(
+                insert_sql,
+                (child_ref, json.dumps(child_raw), "queued", now, now, now,
+                 "Owner add-night " + approval[:200], json.dumps(meta)),
+            )
+        return self.get(child_ref)
+
 
     def owner_complete(self, ref, approval, now):
         """Owner-approved: mark ONE manual job done from the verified receipts

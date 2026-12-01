@@ -567,3 +567,67 @@ def test_complete_accepts_per_night_party(raw):
     ], 'email_receipts': receipts}}
     assert update(s, token, 'complete', good)[1]['state'] == 'done'
 
+
+def test_owner_add_night_enqueues_one_venue_and_is_idempotent(raw):
+    raw.update(start_date='2026-12-03', end_date='2026-12-06',
+               venues=['XS Nightclub', 'OMNIA Nightclub', 'TAO Nightclub'],
+               itinerary='2026-12-03 OMNIA Nightclub; 2026-12-06 TAO Nightclub')
+    s = q.store()
+    s.enqueue('parent', raw, NOW)
+    # Parent already has submission progress: add-night still works (unlike requeue).
+    code, claimed = api(s, '/queue/claim')
+    assert code == 200 and claimed['jobs'][0]['ref'] == 'parent'
+    token = claimed['jobs'][0]['claim_token']
+    assert api(s, '/queue/jobs/parent', {'claim_token': token, 'action': 'progress',
+        'metadata': {'progress': {'bookings': {'TAO Nightclub|2026-12-06': {
+            'verified': True, 'order_id': 'TAO-KEEP'}}}}})[0] == 200
+    assert api(s, '/queue/jobs/parent', {'claim_token': token, 'action': 'uncertain',
+                                         'reason': 'check TAO'})[0] == 200
+    assert s.get('parent')['state'] == 'submission_uncertain'
+    assert api(s, '/queue/requeue/parent', {'owner_approval': 'pt1381u'})[0] == 409
+    assert api(s, '/queue/owner-add-night/parent', {})[0] == 409
+    assert api(s, '/queue/owner-add-night/parent', {
+        'owner_approval': 'pt1381u', 'venue': 'OMNIA Nightclub'})[0] == 409
+    assert api(s, '/queue/owner-add-night/parent', {
+        'owner_approval': 'pt1381u', 'venue': 'OMNIA Nightclub', 'date': '2026-12-07'})[0] == 409
+    assert api(s, '/queue/owner-add-night/unknown', {
+        'owner_approval': 'pt1381u', 'venue': 'OMNIA Nightclub', 'date': '2026-12-06'})[0] == 409
+    code, row = api(s, '/queue/owner-add-night/parent', {
+        'owner_approval': 'pt1381u', 'venue': 'OMNIA Nightclub', 'date': '2026-12-06'})
+    assert code == 200
+    assert row['ref'] == 'parent-add-20261206-omnianightclub'
+    assert row['state'] == 'queued'
+    assert row['raw']['venues'] == ['OMNIA Nightclub']
+    assert row['raw']['start_date'] == row['raw']['end_date'] == '2026-12-06'
+    assert 'itinerary' not in row['raw']
+    assert row['metadata']['parent_ref'] == 'parent'
+    assert row['metadata']['add_night'] == {'venue': 'OMNIA Nightclub', 'date': '2026-12-06'}
+    assert row['metadata']['skip_emails'] is True
+    assert row['metadata']['skip_marquee'] is True
+    assert row['metadata']['owner_add_night']['approval'] == 'pt1381u'
+    assert 'claim_token' not in row
+    # Parent is unchanged.
+    assert s.get('parent')['raw']['start_date'] == '2026-12-03'
+    # Second call while queued is idempotent.
+    code2, row2 = api(s, '/queue/owner-add-night/parent', {
+        'owner_approval': 'pt1381u', 'venue': 'OMNIA Nightclub', 'date': '2026-12-06'})
+    assert code2 == 200 and row2['ref'] == row['ref']
+
+
+def test_completion_accepts_deferred_confirmation_without_emails(raw):
+    raw.update(start_date='2026-12-06', end_date='2026-12-06', venues=['OMNIA Nightclub'])
+    s, token = assigned(raw)
+    deferred = {'evidence': {'verified': True, 'confirmation_deferred': True, 'bookings': [
+        dict(verified=True, venue='OMNIA Nightclub', date='2026-12-06', order_id='OMNIA-1',
+             party={'male_count': 1, 'female_count': 2})]}}
+    code, row = update(s, token, 'complete', deferred)
+    assert code == 200 and row['state'] == 'done'
+
+
+def test_completion_still_requires_emails_without_deferred_flag(raw):
+    raw.update(start_date='2026-12-06', end_date='2026-12-06', venues=['OMNIA Nightclub'])
+    s, token = assigned(raw)
+    missing = {'evidence': {'verified': True, 'bookings': [
+        dict(verified=True, venue='OMNIA Nightclub', date='2026-12-06', order_id='OMNIA-1',
+             party={'male_count': 1, 'female_count': 2})]}}
+    assert update(s, token, 'complete', missing)[0] == 409
