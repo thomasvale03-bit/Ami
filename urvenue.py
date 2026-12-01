@@ -3,9 +3,12 @@ LIV, LIV Beach, XS, Encore Beach Club and Encore Beach Club At Night
 (Thomas, Nov 21 2026).
 
 Flow:
-  API first (https://api.urvenue.me, UrGuestlist system id 4): sign in with
-  URVENUE_EMAIL / URVENUE_PASSWORD, GET guestlist/dayview, POST
-  guestlist/mylist to add the party, then re-read dayview to confirm.
+  XS Nightclub uses the worker browser path (the Add Guests UI that booked
+  the Nov 21 2026 sign-ups such as UV-85AC15BD). The UrGuestlist API rejects
+  XS adds with a bogus 1969-12-31 cutoff and does not save the row.
+  Other urvenue venues try the API first (https://api.urvenue.me, UrGuestlist
+  system id 4): sign in with URVENUE_EMAIL / URVENUE_PASSWORD, GET
+  guestlist/dayview, POST guestlist/mylist, then re-read dayview to confirm.
   A sign-up is always added, even if a matching name is already on the
   list (Thomas, Nov 23 2026: never consider duplicates).
   URVENUE_API_DISABLE=true skips the API and uses the browser. On an API
@@ -908,6 +911,16 @@ def api_enabled():
     return has_password()
 
 
+# XS API adds are rejected with a bogus 1969-12-31 cutoff and nothing is saved
+# (Dec 2026). Book XS the way the Nov 21 bookings worked: the worker browser.
+BROWSER_PATH_VENUES = frozenset({"XS Nightclub"})
+
+
+def uses_api_path(venue):
+    """True when add_guest should try the UrGuestlist API first."""
+    return api_enabled() and venue not in BROWSER_PATH_VENUES
+
+
 def _secret_fragments():
     frags = [v for v in (
         os.environ.get("URVENUE_PASSWORD", ""),
@@ -1191,13 +1204,14 @@ def add_guest_api(venue, night, guest, *, ref, rehearse=False, screenshot_path=N
 
 def add_guest(venue, night, guest, *, ref, rehearse=False, screenshot_path=None, before_submit=None):
     """Sign `guest` up on `venue`'s urvenue list for `night` (a date).
-    Tries the UrGuestlist API first, then the browser. rehearse=True stops
+    XS Nightclub uses the worker browser (Add Guests UI). Other venues try
+    the UrGuestlist API first, then the browser. rehearse=True stops
     before saving. SubmissionUncertain is never retried on the other path
     (no blind resubmit)."""
     if venue not in VENUES:
         raise UrvenueError(f"{venue} is not a urvenue venue")
     booking_line(guest, ref)  # validate early, before either path
-    if api_enabled():
+    if uses_api_path(venue):
         try:
             return add_guest_api(venue, night, guest, ref=ref, rehearse=rehearse,
                                  screenshot_path=screenshot_path, before_submit=before_submit)
@@ -1262,7 +1276,8 @@ def add_guest_browser(venue, night, guest, *, ref, rehearse=False, screenshot_pa
                 else:
                     page.keyboard.press("Escape")
                 return {"rehearsal": True, "screenshot": shot, "event": info.get("event"),
-                        "page_url": page.url, "line_fields": ["name", "email", "male", "female", "comment"]}
+                        "page_url": page.url, "line_fields": ["name", "email", "male", "female"],
+                        "via": "browser"}
             if before_submit:
                 before_submit()
             submit.first.click()
@@ -1286,7 +1301,7 @@ def add_guest_browser(venue, night, guest, *, ref, rehearse=False, screenshot_pa
             return {"verified": True, "confirmation_id": confirmation_ref(ref, venue, night.isoformat()),
                     "row": row, "screenshot": shot, "event": info.get("event"),
                     "event_time": info.get("event_time"), "page_url": page.url,
-                    "list_item": LIST_ITEM, "owner": OWNER}
+                    "list_item": LIST_ITEM, "owner": OWNER, "via": "browser"}
         finally:
             try:
                 closable.close()
