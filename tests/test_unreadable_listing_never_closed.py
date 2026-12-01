@@ -55,7 +55,7 @@ class Page:
 
 def test_missing_link_reloads_then_reports_not_found(monkeypatch):
     page = Page()
-    monkeypatch.setattr(tao_portal, "_open_promoter_page", lambda p: None)
+    monkeypatch.setattr(tao_portal, "_open_promoter_page", lambda p: p)
     monkeypatch.setattr(tao_portal, "_settle", lambda p: None)
     assert tao_portal._open_via_promoter(page, "https://tickets.taogroup.com/e/guest-list-omnia-nc-12-1-2026") is False
     assert page.reloads == tao_portal.PROMOTER_LINK_RELOADS >= 1

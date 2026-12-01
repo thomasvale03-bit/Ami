@@ -411,12 +411,15 @@ def _wait(page, ms=None):
 
 def _goto(page, url):
     import tao_portal
-    tao_portal._goto_promoter(page, url)
+    page = tao_portal._goto_promoter(page, url)
     try:
         page.wait_for_load_state("networkidle", timeout=20_000)
     except Exception:  # noqa: BLE001 - load state is only a hint
         pass
     _wait(page)
+    if tao_portal.page_unreadable(page):
+        page = tao_portal.recover_failed_load(page, url, "urvenue page was blank or showed an error")
+    return page
 
 
 def _body(page):
@@ -468,7 +471,7 @@ def login(page):
     if not password:
         raise LoginUnavailable("urvenue session expired and URVENUE_PASSWORD is not set in the worker env")
     if not _first_visible(page, EMAIL_INPUTS + PASSWORD_INPUTS):
-        _goto(page, LOGIN_URL)
+        page = _goto(page, LOGIN_URL)
     if "/dashboard" in (page.url or "") or "/accounts" in (page.url or ""):
         return  # already signed in on urvenue.me
     box = _first_visible(page, EMAIL_INPUTS)
@@ -522,18 +525,18 @@ def open_calendar(page, venue):
             raise UrvenueError(f"no urvenue venue id for {venue}")
         acct, vid = venue_ids(seed)
     url = calendar_url(acct, vid)
-    _goto(page, url)
+    page = _goto(page, url)
     if not on_guestlist(page):
         login(page)
-        _goto(page, url)
+        page = _goto(page, url)
     if not on_guestlist(page):
         # Some sessions only reach the guest-list app from the accounts page.
-        _goto(page, ACCOUNTS_URL)
+        page = _goto(page, ACCOUNTS_URL)
         link = page.locator(f"a[href*='/{acct}/']")
         if _visible(link):
             link.first.click()
             _wait(page)
-        _goto(page, url)
+        page = _goto(page, url)
     if not on_guestlist(page):
         raise UrvenueError(f"could not open the urvenue guest-list calendar for {venue}")
     ensure_venue(page, venue)
@@ -754,7 +757,7 @@ def open_event(page, venue, night):
     """
     acct, vid = venue_ids(venue)
     if acct and vid:
-        _goto(page, calendar_url(acct, vid) + f"/{yymmdd(night)}/0")
+        page = _goto(page, calendar_url(acct, vid) + f"/{yymmdd(night)}/0")
         deadline = time.time() + 15
         while time.time() < deadline:
             _wait(page, 1500)
@@ -767,7 +770,7 @@ def open_event(page, venue, night):
                 break
             except UrvenueError:
                 continue
-        _goto(page, calendar_url(acct, vid))
+        page = _goto(page, calendar_url(acct, vid))
         _settle_calendar(page)
     tile = find_event_tile(page, night)
     page.mouse.click(tile["x"], tile["y"])
@@ -1349,7 +1352,7 @@ def add_guest_browser(venue, night, guest, *, ref, rehearse=False, screenshot_pa
                 still_open = _modal(page) is not None
                 row = find_row(list_text(page, name), name, email)
                 if not row:
-                    _goto(page, page.url)
+                    page = _goto(page, page.url)
                     row = find_row(list_text(page, name), name, email)
                 shot = _shot(page, screenshot_path)
             except Exception as exc:  # noqa: BLE001 - after the click: never resubmit
