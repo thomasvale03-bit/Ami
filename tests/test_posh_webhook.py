@@ -132,7 +132,10 @@ class ParseTests(unittest.TestCase):
     def test_venue_mapping(self):
         for name, venue in (("Guestlist | TAO NC", "TAO Nightclub"), ("OMNIA DAYCLUB", "OMNIA Dayclub"),
                             ("Marquee Night Club", "Marquee Nightclub"), ("Hakkasan Fridays", "Hakkasan Nightclub"),
-                            ("LAVO Party Brunch", "LAVO Party Brunch")):
+                            ("LAVO Party Brunch", "LAVO Party Brunch"),
+                            ("Guestlist | LIV Night Club", "LIV Nightclub"),
+                            ("Guestlist | LIV Beach", "LIV Beach"),
+                            ("LIV Dayclub", "LIV Beach")):
             self.assertEqual(posh.venue_from_event(name), venue)
 
     def test_item_names_with_commas_dont_split(self):

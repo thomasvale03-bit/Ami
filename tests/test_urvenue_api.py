@@ -285,7 +285,7 @@ def test_no_items_is_not_open_without_browser(api_env, monkeypatch):
     called = []
     monkeypatch.setattr(urvenue, "add_guest_browser", lambda *a, **k: called.append(1) or {})
     with pytest.raises(urvenue.NotOpen):
-        urvenue.add_guest("LIV Beach", NIGHT, GUEST, ref=REF)
+        urvenue.add_guest("Encore Beach Club", NIGHT, GUEST, ref=REF)
     assert called == []
     assert not any(c["path"].endswith("/guestlist/mylist/json/") for c in opener.calls)
 
@@ -355,8 +355,94 @@ def test_xs_uses_browser_path_not_api(api_env, monkeypatch):
     assert opener.calls == []
 
 
-def test_uses_api_path_skips_xs_only(api_env):
+def test_uses_api_path_skips_browser_path_venues(api_env):
+    assert urvenue.BROWSER_PATH_VENUES == frozenset({"XS Nightclub", "LIV Nightclub", "LIV Beach"})
     assert urvenue.uses_api_path("XS Nightclub") is False
-    assert "XS Nightclub" in urvenue.BROWSER_PATH_VENUES
+    assert urvenue.uses_api_path("LIV Nightclub") is False
+    assert urvenue.uses_api_path("LIV Beach") is False
     assert urvenue.uses_api_path("Encore Beach Club") is True
-    assert urvenue.uses_api_path("LIV Nightclub") is True
+    assert urvenue.uses_api_path("Encore Beach Club At Night") is True
+
+
+def test_liv_nightclub_uses_browser_path_not_api(api_env, monkeypatch):
+    opener = FakeOpener(lambda *a, **k: (_ for _ in ()).throw(AssertionError("LIV Nightclub must not call the API")))
+    _install(monkeypatch, opener)
+    monkeypatch.setattr(urvenue, "add_guest_browser", lambda *a, **k: {"verified": True, "via": "browser"})
+    result = urvenue.add_guest("LIV Nightclub", NIGHT, GUEST, ref=REF)
+    assert result["via"] == "browser"
+    assert opener.calls == []
+
+
+def test_liv_beach_uses_browser_path_not_api(api_env, monkeypatch):
+    opener = FakeOpener(lambda *a, **k: (_ for _ in ()).throw(AssertionError("LIV Beach must not call the API")))
+    _install(monkeypatch, opener)
+    monkeypatch.setattr(urvenue, "add_guest_browser", lambda *a, **k: {"verified": True, "via": "browser"})
+    result = urvenue.add_guest("LIV Beach", NIGHT, GUEST, ref=REF)
+    assert result["via"] == "browser"
+    assert opener.calls == []
+
+
+def test_posh_liv_webhook_jobs_use_browser_path(api_env, monkeypatch):
+    """Posh webhook LIV orders (including LIV Beach / LIV Dayclub) parse to
+    the same urvenue venues and book through add_guest_browser, not the API.
+    Website LIV jobs use that same add_guest entry point."""
+    import posh
+    import posh_webhook as pw
+    from rules_engine import normalize_guest_request
+
+    monkeypatch.setenv("POSH_CONSENT_ON_FILE", "true")
+    cases = (
+        ("Guestlist | LIV Night Club", "LIV Nightclub"),
+        ("Guestlist | LIV Beach", "LIV Beach"),
+        ("LIV Dayclub", "LIV Beach"),
+    )
+    for event, want in cases:
+        payload = {
+            "account_first_name": "Ada",
+            "account_last_name": "Lovelace",
+            "account_email": "ada@example.com",
+            "account_phone": "",
+            "event_name": event,
+            "event_id": "e-liv",
+            "event_start": "2026-12-04T22:30:00.000Z",
+            "items": [
+                {"name": "Guest List - Female", "price": 0, "quantity": 1},
+                {"name": "Guest List - Male", "price": 0, "quantity": 1},
+            ],
+            "date_purchased": "2026-11-30T22:00:00.000Z",
+            "order_number": "300086972",
+            "promo_code": "",
+            "tracking_link": "",
+        }
+        night, how = pw.posh_night(payload["event_start"], payload["date_purchased"])
+        raw = posh.parse_signup("webhook-liv", pw.to_signup_text(payload, night, how))
+        raw["posh"]["via"] = "webhook"
+        assert raw["source"] == "Posh"
+        assert raw["posh"]["via"] == "webhook"
+        request = normalize_guest_request(raw)
+        venues = request.get("requested_venues") or raw.get("venues")
+        assert want in venues, (event, venues)
+        assert urvenue.uses_api_path(want) is False
+
+        opener = FakeOpener(lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError(f"{want} Posh job must not call the API")))
+        _install(monkeypatch, opener)
+        browser_calls = []
+
+        def fake_browser(venue, night, guest, **kwargs):
+            browser_calls.append(venue)
+            return {"verified": True, "via": "browser", "list_item": "General List", "owner": "Thomas Vale"}
+
+        monkeypatch.setattr(urvenue, "add_guest_browser", fake_browser)
+        guest = {
+            "first_name": request["first_name"],
+            "last_name": request["last_name"],
+            "email": request["email"],
+            "male_count": int(request["male_count"]),
+            "female_count": int(request["female_count"]),
+        }
+        result = urvenue.add_guest(want, night, guest, ref=REF)
+        assert result["via"] == "browser"
+        assert browser_calls == [want]
+        assert opener.calls == []
+
