@@ -649,7 +649,20 @@ def _cell_events(page, night):
     return hdr, labels, target, events
 
 
+def _calendar_changed(before_header, before_labels, hdr, labels):
+    """True when the month header or the date-label texts changed."""
+    return hdr["t"] != before_header or [lab["t"] for lab in labels] != before_labels
+
+
 def _move(page, hdr, labels, forward):
+    """Click the month prev/next arrow.
+
+    Returns True if the header or date labels changed. Returns False if the
+    view is unchanged: urvenue's opening grid starts on this week, so when
+    today is late in the month the next month's 1st (and later nights) are
+    already on screen and the next arrow is a no-op. Callers must not treat
+    that as a hard failure if `night` is already on the grid.
+    """
     page.evaluate(TOP_JS)
     _wait(page, 400)
     hdr, labels = _labels(page)
@@ -657,12 +670,16 @@ def _move(page, hdr, labels, forward):
     if prev is None:
         raise UrvenueError("urvenue calendar prev/next arrows not found")
     arrow = nxt if forward else prev
-    before = [lab["t"] for lab in labels]
+    before_header, before_labels = hdr["t"], [lab["t"] for lab in labels]
     page.mouse.click(arrow["x"], arrow["y"])
     _wait(page, 1500)
     _settle_calendar(page)
-    if [lab["t"] for lab in _labels(page)[1]] == before:
-        raise UrvenueError("urvenue calendar did not move")
+    for _ in range(5):
+        hdr, labels = _labels(page)
+        if _calendar_changed(before_header, before_labels, hdr, labels):
+            return True
+        _wait(page, 400)
+    return False
 
 
 def find_event_tile(page, night):
@@ -674,55 +691,91 @@ def find_event_tile(page, night):
         if not labels:
             raise UrvenueError("urvenue calendar has no date cells")
         if target is not None:
+            # Wait for tiles first. Overflow days on the opening "this week"
+            # grid (e.g. Dec 6 when the view starts Mon Nov 30) often have
+            # events; clicking next is a no-op and used to raise "did not move".
+            if not events:
+                for _poll in range(3):
+                    _wait(page, 2000)
+                    hdr, labels, target, events = _cell_events(page, night)
+                    if events or target is None:
+                        break
             header_month = MONTHS.index(hdr["t"].split()[0]) + 1
             if not events and night.month != header_month and not own_month_tried:
                 own_month_tried = True
                 # Prefer the view of the night's own month: days outside the
                 # header month may not carry their events.
-                _move(page, hdr, labels, forward=(night.year, night.month) > (int(hdr["t"].split()[1]), header_month))
-                continue
-            for _poll in range(3):
-                if events:
-                    break
-                _wait(page, 2000)
-                hdr, labels, target, events = _cell_events(page, night)
+                moved = _move(page, hdr, labels, forward=(night.year, night.month) > (int(hdr["t"].split()[1]), header_month))
+                if moved or any(lab["date"] == night for lab in _labels(page)[1]):
+                    continue
+                raise UrvenueError("urvenue calendar did not move")
             if not events:
                 raise NotPosted(f"no event on {night.isoformat()}")
             if len(events) > 1:
                 raise UrvenueError(f"{len(events)} events on {night.isoformat()}; which list is unclear")
             return events[0]
         dates = [lab["date"] for lab in labels]
-        _move(page, hdr, labels, forward=night > max(dates))
+        if not _move(page, hdr, labels, forward=night > max(dates)):
+            raise UrvenueError("urvenue calendar did not move")
     raise UrvenueError(f"could not reach {night.isoformat()} on the urvenue calendar")
 
 
-def open_event(page, venue, night):
-    tile = find_event_tile(page, night)
-    page.mouse.click(tile["x"], tile["y"])
+def _accept_event_page(page, venue, night, tile_text=""):
+    """Parse the open event page if this is that night; else None."""
+    text = _body(page)
+    if "Add Guest" not in text or "Operation Hours" not in text:
+        return None
+    info = parse_event_page(text)
     want = yymmdd(night)
-    deadline = time.time() + 30
-    info = {}
-    while time.time() < deadline:
-        _wait(page, 1500)
-        text = _body(page)
-        if "Add Guest" in text and "Operation Hours" in text:
-            info = parse_event_page(text)
-            break
-    if not info:
-        raise UrvenueError(f"urvenue event page for {night.isoformat()} did not open")
     in_url = re.search(r"/dayview/(\d{6})", page.url or "")
     if in_url and in_url.group(1) != want:
-        raise UrvenueError(f"urvenue opened {in_url.group(1)}, not {want}")
+        return None
     if info.get("date") and info["date"] != night:
-        raise UrvenueError(f"urvenue event page shows {info['date']}, not {night}")
+        return None
     if not in_url and not info.get("date"):
-        raise UrvenueError("urvenue event page date could not be read")
+        return None
     ensure_venue(page, venue)
     status = (info.get("status") or "").lower()
     if status != "open":
-        raise NotOpen(info.get("status") or "unknown", info.get("event") or tile.get("text") or "")
-    info["tile"] = tile.get("text")
+        raise NotOpen(info.get("status") or "unknown", info.get("event") or tile_text or "")
+    info["tile"] = tile_text or info.get("event") or ""
     return info
+
+
+def open_event(page, venue, night):
+    """Open the event page for `night`.
+
+    Prefer the date-specific dayview URL (the month arrows can be a no-op
+    when the opening 'this week' grid already includes that night). Fall
+    back to clicking the month-calendar tile.
+    """
+    acct, vid = venue_ids(venue)
+    if acct and vid:
+        _goto(page, calendar_url(acct, vid) + f"/{yymmdd(night)}/0")
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            _wait(page, 1500)
+            info = _accept_event_page(page, venue, night)
+            if info:
+                return info
+            # Landed on the month grid or a different page: stop waiting.
+            try:
+                _header(page)
+                break
+            except UrvenueError:
+                continue
+        _goto(page, calendar_url(acct, vid))
+        _settle_calendar(page)
+    tile = find_event_tile(page, night)
+    page.mouse.click(tile["x"], tile["y"])
+    deadline = time.time() + 30
+    info = None
+    while time.time() < deadline:
+        _wait(page, 1500)
+        info = _accept_event_page(page, venue, night, tile.get("text") or "")
+        if info:
+            return info
+    raise UrvenueError(f"urvenue event page for {night.isoformat()} did not open")
 
 
 SEARCH_INPUTS = ("input[placeholder*='search' i]", "input[type=search]")
