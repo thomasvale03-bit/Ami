@@ -73,6 +73,9 @@ def test_books_on_urvenue_and_confirms_once(tmp_path, venue, canon):
     assert rec["system"] == "urvenue" and rec["venue"] == canon and rec["order_id"].startswith("UV-")
     assert [p["to"] for p in api.sent] == ["guest@example.invalid", TEAM]
     guest, team = api.sent
+    assert guest["bcc"] == TEAM
+    if canon in ("XS Nightclub", "LIV Nightclub", "LIV Beach"):
+        assert urvenue.uses_api_path(canon) is False
     assert guest["subject"] == "You're on the Playmaker Entertainment guest list for November 25"
     assert "on the guest list" in guest["text"] and "Order ID" not in guest["text"]
     assert "TAO Group Hospitality Rewards" not in guest["html"]

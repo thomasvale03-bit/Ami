@@ -44,6 +44,17 @@ def test_worker_guest_confirmations(bookings, update):
     has_line(p["text"], p["html"])
     # One clear line, not a skip-the-line promise
     assert "skip" not in p["text"].lower() and "skip" not in p["html"].lower()
+    assert p["bcc"] == we.TEAM_TO == "team@playmakerentertainment.com"
+    assert "bcc" not in p["dedupe_query"] and we.TEAM_TO not in p["dedupe_query"]
+
+
+def test_worker_guest_confirmation_skips_bcc_when_guest_is_team():
+    request = req()
+    request["email"] = we.TEAM_TO
+    p = we.guest_email(request, [TAO])
+    assert p["to"] == we.TEAM_TO
+    assert "bcc" not in p
+    assert p["dedupe_query"] == f'to:{we.TEAM_TO} subject:"{p["subject"]}"'
 
 
 def test_drais_confirmation():

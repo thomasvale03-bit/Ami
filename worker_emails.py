@@ -435,8 +435,11 @@ def guest_email(request, bookings, update=False, pending=None):
     for body in (text, html):
         if LINE_PRIORITY_RE.search(body):
             raise ValueError("Guest confirmation must not promise line-jumping")
-    return {"to": request["email"], "subject": subject, "text": text, "html": html,
-            "dedupe_query": f'to:{request["email"]} subject:"{subject}"'}
+    payload = {"to": request["email"], "subject": subject, "text": text, "html": html,
+               "dedupe_query": f'to:{request["email"]} subject:"{subject}"'}
+    if request["email"].strip().lower() != TEAM_TO.lower():
+        payload["bcc"] = TEAM_TO
+    return payload
 
 
 def team_email(ref, raw, request, bookings, update=False, pending=None):
