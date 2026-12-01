@@ -146,6 +146,49 @@ def test_closed_liv_falls_back_to_omnia(tmp_path):
     assert uv.adds == []
 
 
+def test_xs_sunday_skips_xs_and_falls_back_to_omnia(tmp_path):
+    # Thomas (Dec 1 2026): XS is closed Sundays; skip the urvenue add and
+    # use DEFAULT_ROUTING (OMNIA first). Guest gets the normal reroute wording.
+    uv = FakeUrvenue()
+    s, api, worker = mk(tmp_path, uv)
+    s.enqueue("xsun", raw(venues=["XS"], start_date="2026-11-22", end_date="2026-11-22"), NOW)
+    result = worker.run_once()
+    assert result["status"] == "done", result
+    rec = s.get("xsun")["metadata"]["evidence"]["bookings"][0]
+    assert rec["venue"] == "OMNIA Nightclub" and rec["fallback"] is True
+    assert uv.adds == []
+    guest = api.sent[0]
+    assert guest["to"] == "guest@example.invalid"
+    assert ("Oh no, we couldn't get you on XS Nightclub, the guest list was already closed. "
+            "But good news, we put you on a different guest list: OMNIA Nightclub.") in guest["text"]
+    assert api.sent[1]["to"] == TEAM
+
+
+def test_xs_sunday_falls_back_to_tao_when_omnia_not_open(tmp_path):
+    uv = FakeUrvenue()
+
+    class OmniaDark(FakeTao):
+        def posted(self, venue, night):
+            if venue == "OMNIA Nightclub":
+                return False
+            return super().posted(venue, night)
+
+        def listing(self, venue, night):
+            if not self.posted(venue, night):
+                return None
+            return super().listing(venue, night)
+
+    s, api, worker = mk(tmp_path, uv, OmniaDark())
+    s.enqueue("xsun2", raw(venues=["XS"], start_date="2026-11-22", end_date="2026-11-22"), NOW)
+    result = worker.run_once()
+    assert result["status"] == "done", result
+    rec = s.get("xsun2")["metadata"]["evidence"]["bookings"][0]
+    assert rec["venue"] == "TAO Nightclub" and rec["fallback"] is True
+    assert uv.adds == []
+    assert ("Oh no, we couldn't get you on XS Nightclub, the guest list was already closed. "
+            "But good news, we put you on a different guest list: TAO Nightclub.") in api.sent[0]["text"]
+
+
 def test_closed_liv_beach_goes_on_hold(tmp_path):
     uv = FakeUrvenue({("LIV Beach", "2026-11-25"): "closed"})
     s, api, worker = mk(tmp_path, uv)

@@ -66,3 +66,17 @@ def test_fallback_list_skips_venues_that_do_not_operate():
     assert "JEWEL Nightclub" in friday
     assert "Hakkasan Nightclub" in friday
     assert "Marquee Nightclub" in friday
+
+
+def test_xs_closed_on_sundays_other_days_still_tbd():
+    # Thomas (Dec 1 2026): XS has no Sundays. Other days stay tbd (not closed).
+    sunday, friday, saturday = date(2026, 11, 15), date(2026, 11, 13), date(2026, 11, 14)
+    entry = rules.venue_schedule("XS Nightclub")
+    assert entry["status"] == "tbd" and entry["days"] == [] and "Sunday" in entry["closed_days"]
+    assert rules.venue_open_on("XS Nightclub", sunday) is False
+    assert venue_operates_that_night("XS Nightclub", sunday) is False
+    assert rules.venue_open_on("XS Nightclub", friday) is None
+    assert rules.venue_open_on("XS Nightclub", saturday) is None
+    fb = fallback_venues_for(sunday, skip={"XS Nightclub"})
+    assert fb[0] == "OMNIA Nightclub"
+    assert "TAO Nightclub" in fb and fb.index("TAO Nightclub") == 1

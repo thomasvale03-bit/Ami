@@ -340,8 +340,11 @@ VENUE_SCHEDULE = {
     # window, so Liquid stays tbd for routing until Thomas confirms dates.
     # https://taogroup.com/venues/liquid-pool-lounge-las-vegas/faqs/
     "Liquid Pool Lounge": {"status": "tbd", "days": [], "doors": None, "closes": None},
-    # Thomas will supply days and times (t922u). Never treat as closed.
-    "XS Nightclub": {"status": "tbd", "days": [], "doors": None, "closes": None},
+    # Thomas will supply days and times (t922u). Never treat other days as closed.
+    # Thomas (Dec 1 2026): XS has no Sundays; Sunday requests fall through
+    # DEFAULT_ROUTING (OMNIA first, then TAO).
+    "XS Nightclub": {"status": "tbd", "days": [], "doors": None, "closes": None,
+                     "closed_days": ["Sunday"]},
     "LIV Nightclub": {"status": "tbd", "days": [], "doors": None, "closes": None},
     "LIV Beach": {"status": "tbd", "days": [], "doors": None, "closes": None},
     "Encore Beach Club": {"status": "tbd", "days": [], "doors": None, "closes": None},
@@ -383,10 +386,19 @@ def night_rules_closed(venue, date_obj):
 
 
 def _scheduled_open(venue, date_obj):
-    """True or False from the verified weekday/season schedule only; None
-    when tbd or unknown. Does not consult weekly night-rules files."""
+    """True or False from the weekday/season schedule only; None when tbd
+    or unknown. Does not consult weekly night-rules files.
+
+    closed_days apply even when the rest of the entry is still tbd, so a
+    venue can be dark on a known weekday without inventing its other hours.
+    """
     entry = venue_schedule(venue)
-    if not entry or entry.get("status") != "verified" or not entry.get("days"):
+    if not entry:
+        return None
+    weekday = date_obj.strftime("%A") if hasattr(date_obj, "strftime") else None
+    if weekday and weekday in (entry.get("closed_days") or ()):
+        return False
+    if entry.get("status") != "verified" or not entry.get("days"):
         return None
     day = date_obj.isoformat() if hasattr(date_obj, "isoformat") else str(date_obj)
     until = entry.get("until")
@@ -394,13 +406,12 @@ def _scheduled_open(venue, date_obj):
         return False
     if entry.get("season") and not _in_season(date_obj, entry["season"]):
         return False
-    weekday = date_obj.strftime("%A") if hasattr(date_obj, "strftime") else None
     return weekday in entry["days"]
 
 
 def venue_open_on(venue, date_obj):
-    """True or False when the venue has a verified schedule; None when tbd
-    or unknown. None must never be treated as closed.
+    """True or False when the venue has a verified schedule or a closed_days
+    weekday; None when tbd or unknown. None must never be treated as closed.
 
     A weekly night-rules entry marked no_list or closed for this venue+date
     returns False (dark that night). Missing or unreadable files leave the
