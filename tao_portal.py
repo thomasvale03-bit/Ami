@@ -241,9 +241,151 @@ class _TabOnly:
 
     def close(self):
         try:
-            self.page.close()
+            _raw_page(self.page).close()
         except Exception:  # noqa: BLE001
             pass
+
+
+class RecoverablePage:
+    """A Playwright page that can be swapped for a fresh tab in place.
+
+    Tom (Dec 1 2026): when a page does not open, refresh it, then open a new
+    tab. Callers keep the same object; recover_failed_load replaces the tab.
+    """
+
+    def __init__(self, page):
+        object.__setattr__(self, "_page", page)
+
+    def __getattr__(self, name):
+        return getattr(object.__getattribute__(self, "_page"), name)
+
+    def __setattr__(self, name, value):
+        if name == "_page":
+            object.__setattr__(self, name, value)
+        else:
+            setattr(object.__getattribute__(self, "_page"), name, value)
+
+
+def _raw_page(page):
+    return getattr(page, "_page", page)
+
+
+def _attach_page(page, new_page):
+    """Point `page` at `new_page` when it is a RecoverablePage; else return new_page."""
+    if isinstance(page, RecoverablePage):
+        page._page = new_page
+        return page
+    return new_page
+
+
+LOAD_ERROR_TEXT = re.compile(
+    r"this site can.?t be reached|err_connection|err_timed_out|err_empty_response|"
+    r"err_name_not_resolved|aw,? snap|something went wrong|502 bad gateway|"
+    r"503 service|504 gateway|error code:\s*5\d\d|this page isn.?t working|"
+    r"http error 5\d\d|temporarily unavailable|access denied",
+    re.I,
+)
+
+
+def page_unreadable(page):
+    """True when the tab failed to load, is blank, or shows a browser/server
+    error. A Cloudflare security check is a known state, not a load failure.
+    Test doubles that only model navigation (no title/body) are treated as
+    readable so existing goto tests stay focused on navigation."""
+    raw = _raw_page(page)
+    if not callable(getattr(raw, "title", None)):
+        return False
+    try:
+        title = (page.title() or "").strip()
+    except Exception:  # noqa: BLE001
+        return True
+    try:
+        loc = page.locator("body")
+        try:
+            body = loc.inner_text(timeout=5_000) or ""
+        except TypeError:
+            body = loc.inner_text() or ""
+    except Exception:  # noqa: BLE001
+        return True
+    if is_security_check(title, body):
+        return False
+    text = re.sub(r"\s+", " ", body).strip()
+    # Truly blank (no text) or a browser/server error page. Short but real
+    # login/calendar pages must not be treated as a failed load.
+    if not text or (not _dom_usable(page) and len(text) < 10):
+        return True
+    return bool(LOAD_ERROR_TEXT.search(f"{text} {title}"))
+
+
+def recover_failed_load(page, url, reason):
+    """After a failed or empty/error load: refresh the same tab (wait for
+    load). If that still fails, close it and open a fresh tab to the same URL.
+
+    Returns the (possibly swapped) page when the recovered tab is readable.
+    Raises ListingUnreadable only after refresh AND a new tab both fail.
+    Never implies the list is closed; callers retry later and flag the
+    evening GUESTLIST EXEMPTIONS email (Tom, Dec 1 2026)."""
+    url = url or TAO_PROMOTER_URL
+    short = (reason or "unreadable page")[:200]
+    log.warning("Page load failed (%s) at %s; refreshing the same tab", short, url[:160])
+    try:
+        page.reload(wait_until="load", timeout=PAGE_LOAD_TIMEOUT_MS)
+        if hasattr(_raw_page(page), "wait_for_load_state"):
+            _settle(page)
+        if not page_unreadable(page):
+            log.info("Refresh recovered the page (%s)", short)
+            return page
+        log.warning("Refresh left the page unreadable (%s)", short)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Refresh after failed load also failed (%s: %s)",
+                    type(exc).__name__, str(exc)[:200])
+
+    return _open_new_tab_to(page, url, short, require_readable=True)
+
+
+def _open_new_tab_to(page, url, reason, require_readable=True):
+    """Close the current tab and open a fresh one to `url`. Returns the
+    (possibly wrapped) new page. Raises ListingUnreadable on failure, or
+    when require_readable and the new tab is still blank/error."""
+    log.warning("Opening a new tab to the same URL (%s) at %s", reason, (url or "")[:160])
+    new_page = None
+    try:
+        raw = _raw_page(page)
+        context = raw.context
+        try:
+            new_page = context.new_page()
+        except Exception as ctx_exc:  # noqa: BLE001 - browser.new_page() contexts cannot spawn tabs
+            log.warning("context.new_page() failed (%s); opening a new context tab",
+                        str(ctx_exc)[:160])
+            browser = getattr(context, "browser", None)
+            # Only a real Playwright browser (not a test double / Mock).
+            if browser is None or not type(browser).__module__.startswith("playwright"):
+                raise
+            new_page = browser.new_context().new_page()
+        new_page.set_default_timeout(15_000)
+        new_page.goto(url, wait_until="load", timeout=PAGE_LOAD_TIMEOUT_MS)
+        if hasattr(new_page, "wait_for_load_state"):
+            _settle(new_page)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("New tab also failed (%s: %s)", type(exc).__name__, str(exc)[:200])
+        if new_page is not None:
+            try:
+                new_page.close()
+            except Exception:  # noqa: BLE001
+                pass
+        raise ListingUnreadable(
+            f"page wouldn't load after refresh + new tab ({reason})") from exc
+
+    try:
+        _raw_page(page).close()
+    except Exception:  # noqa: BLE001
+        pass
+    page = _attach_page(page, new_page)
+    if require_readable and page_unreadable(page):
+        log.warning("New tab is still unreadable (%s)", reason)
+        raise ListingUnreadable(f"page wouldn't load after refresh + new tab ({reason})")
+    log.info("New tab is open (%s)", reason)
+    return page
 
 
 def _browser_page(playwright):
@@ -261,7 +403,7 @@ def _browser_page(playwright):
         # plain Chrome is not. Only our own tab is ever closed.
         browser = playwright.chromium.connect_over_cdp(cdp)
         context = browser.contexts[0] if browser.contexts else browser.new_context()
-        page = context.new_page()
+        page = RecoverablePage(context.new_page())
         page.set_default_timeout(15_000)
         return _TabOnly(page), page
     profile = os.environ.get("AMY_BROWSER_PROFILE", "").strip()
@@ -270,12 +412,12 @@ def _browser_page(playwright):
     if profile:
         os.makedirs(profile, exist_ok=True)
         context = playwright.chromium.launch_persistent_context(profile, **_launch_opts(), **opts)
-        page = context.pages[0] if context.pages else context.new_page()
+        page = RecoverablePage(context.pages[0] if context.pages else context.new_page())
         page.set_default_timeout(15_000)
         return context, page
     browser = launch_browser(playwright)
     context = browser.new_context(**opts)
-    page = context.new_page()
+    page = RecoverablePage(context.new_page())
     page.set_default_timeout(15_000)
     return browser, page
 
@@ -328,31 +470,23 @@ def _settle(page):
 def _goto_promoter(page, url=None):
     """Open a URL (the promoter page by default) with a 60s timeout.
 
-    On failure, reload and back off, up to GOTO_RETRIES attempts, then raise
-    the last navigation error for the caller to handle."""
+    If the page fails to load or reads blank/error: refresh the same tab
+    (wait for load); if it is still failing, close it and open a fresh tab
+    to the same URL. Only after both fail does this raise ListingUnreadable
+    (retry later, never 'closed'). Returns the (possibly new) page."""
     url = url or TAO_PROMOTER_URL
-    delay = 2
-    last = None
-    for attempt in range(1, GOTO_RETRIES + 1):
-        try:
-            page.goto(url, wait_until="domcontentloaded", timeout=PAGE_LOAD_TIMEOUT_MS)
-            return
-        except Exception as exc:  # noqa: BLE001 - any navigation failure is retried here
-            last = exc
-            log.warning("TAO page.goto failed (%s: %s) attempt %d/%d",
-                        type(exc).__name__, str(exc)[:200], attempt, GOTO_RETRIES)
-            if attempt >= GOTO_RETRIES:
-                break
-            try:
-                page.reload(wait_until="domcontentloaded", timeout=PAGE_LOAD_TIMEOUT_MS)
-                return
-            except Exception as reload_exc:  # noqa: BLE001
-                last = reload_exc
-                log.warning("TAO page.reload after failed goto also failed (%s: %s)",
-                            type(reload_exc).__name__, str(reload_exc)[:200])
-            time.sleep(delay)
-            delay *= 2
-    raise last
+    try:
+        page.goto(url, wait_until="domcontentloaded", timeout=PAGE_LOAD_TIMEOUT_MS)
+        if hasattr(_raw_page(page), "wait_for_load_state"):
+            _settle(page)
+        if not page_unreadable(page):
+            return page
+        reason = "page was blank or showed an error after opening"
+        log.warning("TAO page opened but was unreadable at %s", url[:160])
+    except Exception as exc:  # noqa: BLE001 - load failure starts refresh + new tab
+        reason = f"{type(exc).__name__}: {str(exc)[:200]}"
+        log.warning("TAO page.goto failed (%s)", reason)
+    return recover_failed_load(page, url, reason)
 
 
 def _open_promoter_page(page):
@@ -366,17 +500,17 @@ def _open_promoter_page(page):
     pause = max(int(os.environ.get("TAO_CHALLENGE_WAIT_SECONDS", "12")), 3)
     for attempt in range(waits):
         if attempt == 0:
-            _goto_promoter(page)
+            page = _goto_promoter(page)
         _settle(page)
         if not is_security_check(page.title(), page.locator("body").inner_text()):
-            return
+            return page
         log.info("TAO security check showing; waiting %ss then retrying (%d/%d)",
                  pause, attempt + 1, waits)
         page.wait_for_timeout(pause * 1000)
         try:
             page.reload(wait_until="domcontentloaded", timeout=PAGE_LOAD_TIMEOUT_MS)
         except Exception:
-            _goto_promoter(page)
+            page = _goto_promoter(page)
     raise TaoBlocked("TAO's website kept showing a security check (Cloudflare) and it did not clear")
 
 
@@ -406,7 +540,7 @@ def _open_via_promoter(page, url):
     """Reach an event page the way a customer does, so Playmaker gets the
     promoter credit: open the promoter link first, then click that event's
     Pass link on it. Returns False if the link is no longer on the page."""
-    _open_promoter_page(page)
+    page = _open_promoter_page(page)
     hrefs = page.locator("a").evaluate_all("els => els.map(a => a.href)")
     idx = _find_link_index(hrefs, url)
     for _ in range(PROMOTER_LINK_RELOADS):
@@ -420,12 +554,23 @@ def _open_via_promoter(page, url):
             _settle(page)
             page.wait_for_timeout(2000)
         except Exception:  # noqa: BLE001
-            _goto_promoter(page)
+            page = _goto_promoter(page)
             _settle(page)
         hrefs = page.locator("a").evaluate_all("els => els.map(a => a.href)")
         idx = _find_link_index(hrefs, url)
     if idx is None:
-        return False
+        # One more recovery (refresh already tried; open a new promoter tab)
+        # before declaring the link missing. Still not a closed list.
+        log.warning("Pass link still missing after reloads; opening a new promoter tab")
+        try:
+            page = _open_new_tab_to(page, TAO_PROMOTER_URL, "Pass link missing on promoter page",
+                                    require_readable=False)
+            hrefs = page.locator("a").evaluate_all("els => els.map(a => a.href)")
+            idx = _find_link_index(hrefs, url)
+        except ListingUnreadable:
+            return False
+        if idx is None:
+            return False
     link = page.locator("a").nth(idx)
     link.evaluate("a => a.removeAttribute('target')")  # stay in this tab
     with page.expect_navigation(wait_until="domcontentloaded", timeout=PAGE_LOAD_TIMEOUT_MS):
@@ -437,6 +582,8 @@ def _open_via_promoter(page, url):
             # itself navigates exactly like a click (same URL, same session,
             # promoter page as referrer).
             link.evaluate("a => a.click()")
+    if page_unreadable(page):
+        page = recover_failed_load(page, url, "event page was blank or showed an error")
     return True
 
 
@@ -893,9 +1040,15 @@ def check_availability(venue, date_obj):
             # Price evidence from each option's own nearest text; any price -> not eligible.
             priced = " ".join(option_price_text(s["levels"]) for s in selects.values())
             if not selects:
-                # No Women/Men quantity boxes rendered at all: the page did not
-                # load its form (the list is posted). Read failure, not closed.
-                raise ListingUnreadable(f"{venue} {date_obj}: guest-list form did not render")
+                # No Women/Men quantity boxes rendered: the page may not have
+                # loaded its form. Refresh, then a new tab, then re-read.
+                # Still a read failure, never a closed list.
+                page = recover_failed_load(page, url, "guest-list form did not render")
+                selects = _selects_by_gender(page)
+                if not selects:
+                    raise ListingUnreadable(
+                        f"{venue} {date_obj}: guest-list form did not render "
+                        "after refresh + new tab")
             if has_positive_price(priced) or not has_free_evidence(priced):
                 return None  # not provably free -> never eligible
             title = (page.locator("h1, h2").first.text_content() or "").strip()

@@ -737,6 +737,7 @@ class Worker:
             if not any(i.get("date") == "2026-12-25" for i in tickets_only):
                 nights = ", ".join(sorted({i["date"] for i in tickets_only}))
                 reason = f"{nights} tickets-only email sent; guest list is not available"
+            self._clear_exemption(ref, token)
             code, body = self.api.update(ref, token, "complete", {"evidence": evidence}, reason)
             if code != 200:
                 raise Stop("manual", f"Tickets-only email sent but completion refused (HTTP {code}: "
@@ -754,6 +755,7 @@ class Worker:
         else:
             evidence["email_receipts"] = self._send_emails(job, ref, token, raw, bookings, drais=drais)
             reason = "Booked by Railway worker"
+        self._clear_exemption(ref, token)
         code, body = self.api.update(ref, token, "complete", {"evidence": evidence}, reason)
         if code != 200:
             raise Stop("manual", f"Booked and emailed but completion refused (HTTP {code}: "
@@ -910,9 +912,25 @@ class Worker:
                     continue
             if item:
                 out.append(item)
-        if not (add or (job.get("metadata") or {}).get("skip_marquee")):
+        if not (add or (job.get("metadata") or {}).get("skip_marquee")
+                or self._ref_skips_marquee(job.get("ref"))):
             self._add_marquee_dayclub(job["ref"], nights, request, rehearse, token, out)
         return out
+
+    def _ref_skips_marquee(self, ref):
+        """Optional per-ref skip list in AMY_WORKER_DIR/skip_marquee_refs (one ref per line).
+        Used when a job must retry a nightclub without booking another Marquee
+        Dayclub add-on, and the queue job does not carry skip_marquee metadata.
+        """
+        if not ref or not getattr(self, "ledger", None):
+            return False
+        path = Path(self.ledger.path).resolve().parent / "skip_marquee_refs"
+        try:
+            names = {line.strip() for line in path.read_text().splitlines()
+                     if line.strip() and not line.strip().startswith("#")}
+        except OSError:
+            return False
+        return ref in names
 
     def _add_marquee_dayclub(self, ref, nights, request, rehearse, token, out):
         """Add Marquee Dayclub on each itinerary date it is open, through 2027-03-31."""
@@ -1165,6 +1183,45 @@ class Worker:
             request["female_count"], request["male_count"])
         return {"male_count": int(male), "female_count": int(female)}
 
+    def _worker_dir(self):
+        """AMY_WORKER_DIR (ledger + exemptions + skip_marquee_refs)."""
+        return Path(self.ledger.path).resolve().parent
+
+    def _flag_page_load_exemption(self, ref, token, request, venue, night, detail):
+        """Flag a load failure for the 8:30 PM GUESTLIST EXEMPTIONS - PME email
+        and stamp the job. Does not email the guest or change the retry."""
+        import exemptions
+        guest = (request or {}).get("name") or " ".join(
+            x for x in ((request or {}).get("first_name"), (request or {}).get("last_name")) if x)
+        rec = exemptions.flag(
+            self._worker_dir(),
+            ref=ref,
+            guest=guest,
+            email=(request or {}).get("email") or "",
+            venue=venue,
+            night=night,
+            reason=exemptions.REASON_PAGE_LOAD,
+            suggested_fix=exemptions.SUGGESTED_FIX_PAGE_LOAD,
+            party={"female_count": (request or {}).get("female_count"),
+                   "male_count": (request or {}).get("male_count")},
+            detail=str(detail),
+            now=self.now(),
+        )
+        if token:
+            try:
+                self.api.update(ref, token, "progress", {"progress": {"exemption": rec}})
+            except Exception:  # noqa: BLE001 - a stamp failure must not block the retry
+                log.warning("Could not stamp exemption on job %s", ref)
+
+    def _clear_exemption(self, ref, token):
+        import exemptions
+        exemptions.clear(self._worker_dir(), ref, now=self.now())
+        if token:
+            try:
+                self.api.update(ref, token, "progress", {"progress": {"exemption": None}})
+            except Exception:  # noqa: BLE001
+                pass
+
     def _book_tao(self, ref, venue, night, request, rehearse, token, partial):
         import tao_portal
         key = night_key(ref, venue, night)
@@ -1187,7 +1244,10 @@ class Worker:
                 self.tao.reset()
         if unreadable is not None:
             # The feed says this list is posted and on sale. We just could not
-            # read its page. Never "closed", never a hold email: retry soon.
+            # read its page (refresh + new tab already tried). Never "closed",
+            # never a hold email, never a reroute: flag the evening exemptions
+            # email and retry soon (Tom, Dec 1 2026).
+            self._flag_page_load_exemption(ref, token, request, venue, night, unreadable)
             raise Stop("retry", f"{venue} {night}: list is posted but its page could not be read "
                        f"({unreadable}); nothing submitted, will retry", kind="form_error")
         if listing and listing.get("access_code_required"):
@@ -1256,6 +1316,7 @@ class Worker:
         """LIV / LIV Beach / XS / Encore on urvenue.me: add the party to the
         night's General List (owner Thomas Vale), verify the row, record it.
         Pre-submit problems never touch the ledger's "submitting" state."""
+        import tao_portal
         import urvenue
         key = night_key(ref, venue, night)
         night_date = date.fromisoformat(night)
@@ -1279,6 +1340,10 @@ class Worker:
         try:
             result = self.urvenue.add(venue, night_date, guest, ref=ref, rehearse=rehearse,
                                       screenshot_path=shot, before_submit=before_submit)
+        except tao_portal.ListingUnreadable as exc:
+            self._flag_page_load_exemption(ref, token, guest, venue, night, exc)
+            raise Stop("retry", f"{venue} {night}: urvenue page could not be read ({exc}); "
+                       "nothing submitted, will retry", kind="form_error")
         except urvenue.NotPosted:
             raise Stop("retry", f"{venue} {night}: guest list not posted on urvenue yet; nothing submitted",
                        kind="unposted")
@@ -1288,6 +1353,10 @@ class Worker:
         except urvenue.LoginUnavailable as exc:
             raise Stop("retry", f"{venue} {night}: {exc}; nothing submitted", kind="login")
         except urvenue.UrvenueError as exc:
+            if "page wouldn't load after refresh + new tab" in str(exc).lower() or "would not load" in str(exc).lower():
+                self._flag_page_load_exemption(ref, token, guest, venue, night, exc)
+                raise Stop("retry", f"{venue} {night}: urvenue page could not be read ({exc}); "
+                           "nothing submitted, will retry", kind="form_error")
             raise Stop("manual", f"{venue} {night}: urvenue: {exc}; nothing submitted")
         except urvenue.SubmissionUncertain as exc:
             raise Stop("uncertain", f"{venue} {night}: {exc}; check the urvenue list, do not resubmit")
@@ -1479,10 +1548,13 @@ class Worker:
             prior = self._tickets_only_marker(job, ref)
             if prior.get("rejected"):
                 return prior
-            if prior.get("message_id"):
+            notified = set(prior.get("dates") or [])
+            new_items = [i for i in items if (i.get("date") or "") not in notified]
+            if prior.get("message_id") and not new_items:
                 return prior
+            send_items = new_items or list(items)
             request = normalize_guest_request(raw)
-            payload = worker_emails.tickets_only_email(raw, request, items)
+            payload = worker_emails.tickets_only_email(raw, request, send_items)
             if not worker_emails.allowed_recipient(payload["to"]):
                 return None
             code, body = self.api.send_branded({**payload, "report_prior": True})
@@ -1502,7 +1574,8 @@ class Worker:
                 return None
             marker = self._save_tickets_only_marker(ref, token, {
                 "via": "tickets_only_email", "message_id": str(mid),
-                "subject": payload["subject"], "dates": sorted({i["date"] for i in items}),
+                "subject": payload["subject"],
+                "dates": sorted(notified | {i["date"] for i in send_items if i.get("date")}),
                 "sends": int(prior.get("sends") or 0) + 1})
             log.info("Tickets-only email for %s sent (%s)", ref, mid)
             return marker

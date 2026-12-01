@@ -103,29 +103,46 @@ def test_goto_uses_explicit_60s_timeout():
 def test_goto_returns_after_successful_reload():
     err = TimeoutError("Timeout 60000ms exceeded.")
     page = FakeNavPage([err], reload_results=[None])
-    with mock.patch.object(tao_portal.time, "sleep") as slept:
-        tao_portal._goto_promoter(page)
-    slept.assert_not_called()
+    tao_portal._goto_promoter(page)
     assert len(page.gotos) == 1 and len(page.reloads) == 1
+    assert page.reloads[0]["wait_until"] == "load"
     assert page.reloads[0]["timeout"] == tao_portal.PAGE_LOAD_TIMEOUT_MS
 
 
-def test_goto_retries_three_times_with_backoff_then_raises():
+def test_goto_refresh_then_new_tab_then_listing_unreadable():
     err = TimeoutError("Timeout 60000ms exceeded.")
-    page = FakeNavPage([err, err, err], reload_results=[err, err])
-    with mock.patch.object(tao_portal.time, "sleep") as slept:
-        with pytest.raises(TimeoutError, match="60000ms"):
-            tao_portal._goto_promoter(page)
-    assert len(page.gotos) == 3
-    assert len(page.reloads) == 2
-    assert [c.args[0] for c in slept.call_args_list] == [2, 4]
-    assert all(kwargs["timeout"] == tao_portal.PAGE_LOAD_TIMEOUT_MS for _, kwargs in page.gotos)
-
-
-def test_goto_succeeds_on_second_attempt_after_backoff():
-    err = TimeoutError("Timeout 60000ms exceeded.")
-    page = FakeNavPage([err, None], reload_results=[err])
-    with mock.patch.object(tao_portal.time, "sleep") as slept:
+    page = FakeNavPage([err], reload_results=[err])
+    page.context = mock.Mock()
+    page.context.new_page.side_effect = err
+    with pytest.raises(tao_portal.ListingUnreadable, match=r"refresh \+ new tab"):
         tao_portal._goto_promoter(page)
-    slept.assert_called_once_with(2)
-    assert len(page.gotos) == 2 and len(page.reloads) == 1
+    assert len(page.gotos) == 1 and len(page.reloads) == 1
+    assert page.context.new_page.called
+
+
+def test_goto_new_tab_recovers_after_failed_refresh():
+    err = TimeoutError("Timeout 60000ms exceeded.")
+    page = FakeNavPage([err], reload_results=[err])
+
+    class NewTab(FakeNavPage):
+        def __init__(self):
+            super().__init__([None])
+            self.closed = False
+
+        def set_default_timeout(self, ms):
+            self.timeout = ms
+
+        def close(self):
+            self.closed = True
+
+    fresh = NewTab()
+    page.context = mock.Mock()
+    page.context.new_page.return_value = fresh
+    page.closed = False
+    page.close = lambda: setattr(page, "closed", True)
+    out = tao_portal._goto_promoter(page)
+    assert out is fresh
+    assert page.closed is True
+    assert len(fresh.gotos) == 1
+    assert fresh.gotos[0][0] == tao_portal.TAO_PROMOTER_URL
+    assert fresh.gotos[0][1]["wait_until"] == "load"
