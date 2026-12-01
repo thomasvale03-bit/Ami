@@ -56,12 +56,14 @@ JOB_TIME_CAP_SECONDS = 360
 # Pre-submit TAO stop reasons that mean the list has no inventory for this
 # party (closed / sold out), so the night falls back like a closed list.
 INVENTORY_GONE = re.compile(
-    r"(guest list quantity \d+ is not available|quantity \d+ is not offered|option is not shown as free"
-    r"|pass link is no longer on the playmaker promoter page)", re.I)
+    r"(guest list quantity \d+ is not available|quantity \d+ is not offered|option is not shown as free)", re.I)
 # Pre-submit TAO stop reasons where the list IS open but the form did not
 # take (Submit stayed disabled / the click never registered). Not a closed
 # list: retry and keep trying other open lists; never a hold email.
-FORM_ERROR = re.compile(r"submit order stayed disabled|submit order click did not register", re.I)
+FORM_ERROR = re.compile(
+    r"submit order stayed disabled|submit order click did not register"
+    r"|pass link is no longer on the playmaker promoter page", re.I)
+LISTING_READ_ATTEMPTS = int(os.environ.get("AMY_LISTING_READ_ATTEMPTS", "2") or 2)
 UNPOSTED_CLOSED_DAYS = int(os.environ.get("AMY_UNPOSTED_CLOSED_DAYS", "7") or 7)
 
 
@@ -1170,10 +1172,24 @@ class Worker:
         posted = self.tao.posted(venue, night_date)
         if posted is False:
             raise Stop("retry", f"{venue} {night}: guest list not posted on TAO yet; nothing submitted", kind="unposted")
-        try:
-            listing = self.tao.listing(venue, night_date)
-        except tao_portal.TaoBlocked as exc:
-            raise Stop("manual", f"{venue} {night}: {exc}; nothing submitted (waited for Cloudflare to clear)")
+        listing, unreadable = None, None
+        for attempt in range(LISTING_READ_ATTEMPTS):
+            try:
+                listing = self.tao.listing(venue, night_date)
+                unreadable = None
+                break
+            except tao_portal.TaoBlocked as exc:
+                raise Stop("manual", f"{venue} {night}: {exc}; nothing submitted (waited for Cloudflare to clear)")
+            except tao_portal.ListingUnreadable as exc:
+                unreadable = exc
+                log.warning("%s %s: listing unreadable (%s); attempt %d/%d",
+                            venue, night, exc, attempt + 1, LISTING_READ_ATTEMPTS)
+                self.tao.reset()
+        if unreadable is not None:
+            # The feed says this list is posted and on sale. We just could not
+            # read its page. Never "closed", never a hold email: retry soon.
+            raise Stop("retry", f"{venue} {night}: list is posted but its page could not be read "
+                       f"({unreadable}); nothing submitted, will retry", kind="form_error")
         if listing and listing.get("access_code_required"):
             raise Stop("retry", f"{venue} {night}: listing requires an access code; nothing submitted",
                        kind="access_code")

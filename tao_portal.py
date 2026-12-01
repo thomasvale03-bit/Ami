@@ -103,6 +103,14 @@ def order_id_from(url, body):
     return m.group() if m else None
 
 
+class ListingUnreadable(Exception):
+    """The live feed says a guest list is posted and on sale, but this run could
+    not read its page (promoter page rendered late, link not found, form not
+    rendered). That is a read problem, NEVER a closed list: callers retry
+    pre-submit and never send a hold / "isn't open yet" email (Tom, Dec 1 2026,
+    Giovanni: OMNIA tonight was open)."""
+
+
 class TaoBlocked(Exception):
     """TAO's site showed a bot/security check instead of its listings."""
 
@@ -277,6 +285,7 @@ def _browser_page(playwright):
 # slow goto, and never fail a job just because a load state was late.
 PAGE_LOAD_TIMEOUT_MS = 60_000
 GOTO_RETRIES = 3
+PROMOTER_LINK_RELOADS = int(os.environ.get("TAO_PROMOTER_LINK_RELOADS", "2") or 2)
 
 
 def _dom_usable(page):
@@ -371,15 +380,53 @@ def _open_promoter_page(page):
     raise TaoBlocked("TAO's website kept showing a security check (Cloudflare) and it did not clear")
 
 
+def same_event_url(a, b):
+    """True when two links point at the same event page. The TicketSauce feed
+    gives .../e/guest-list-omnia-nc-12-1-2026 while the promoter page links
+    .../e/guest-list-omnia-nc-12-1-2026/tickets?utm_source=promoter&utm_id=...;
+    both are the same list."""
+    def key(u):
+        path = urlparse(u or "").path.lower().rstrip("/")
+        if path.endswith("/tickets"):
+            path = path[: -len("/tickets")]
+        return path
+    return bool(key(a)) and key(a) == key(b)
+
+
+def _find_link_index(hrefs, url):
+    if url in hrefs:
+        return hrefs.index(url)
+    for i, href in enumerate(hrefs):
+        if same_event_url(href, url):
+            return i
+    return None
+
+
 def _open_via_promoter(page, url):
     """Reach an event page the way a customer does, so Playmaker gets the
     promoter credit: open the promoter link first, then click that event's
     Pass link on it. Returns False if the link is no longer on the page."""
     _open_promoter_page(page)
     hrefs = page.locator("a").evaluate_all("els => els.map(a => a.href)")
-    if url not in hrefs:
+    idx = _find_link_index(hrefs, url)
+    for _ in range(PROMOTER_LINK_RELOADS):
+        if idx is not None:
+            break
+        # The promoter page renders its event cards late; a missing link on one
+        # read is not proof the event is gone. Reload and look again.
+        log.info("Pass link not on promoter page yet (%d links); reloading", len(hrefs))
+        try:
+            page.reload(wait_until="domcontentloaded", timeout=PAGE_LOAD_TIMEOUT_MS)
+            _settle(page)
+            page.wait_for_timeout(2000)
+        except Exception:  # noqa: BLE001
+            _goto_promoter(page)
+            _settle(page)
+        hrefs = page.locator("a").evaluate_all("els => els.map(a => a.href)")
+        idx = _find_link_index(hrefs, url)
+    if idx is None:
         return False
-    link = page.locator("a").nth(hrefs.index(url))
+    link = page.locator("a").nth(idx)
     link.evaluate("a => a.removeAttribute('target')")  # stay in this tab
     with page.expect_navigation(wait_until="domcontentloaded", timeout=PAGE_LOAD_TIMEOUT_MS):
         if link.is_visible():
@@ -810,8 +857,14 @@ def is_code_gated(page):
 
 
 def check_availability(venue, date_obj):
-    entry = _load_catalog().get((venue, date_obj)) or catalog_snapshot().get((venue, date_obj))
+    scraped = _load_catalog()
+    snapshot = catalog_snapshot()
+    entry = scraped.get((venue, date_obj)) or snapshot.get((venue, date_obj))
     if not entry:
+        if not scraped and not snapshot:
+            # Neither the feed nor the promoter page could be read at all:
+            # unknown, never "closed".
+            raise ListingUnreadable(f"{venue} {date_obj}: no live listings could be read (feed and promoter page empty)")
         return None
     url = entry["url"]
     from playwright.sync_api import sync_playwright
@@ -820,7 +873,9 @@ def check_availability(venue, date_obj):
         browser, page = _browser_page(p)
         try:
             if not _open_via_promoter(page, url):
-                return None
+                # The feed/promoter catalog lists this event as live; not finding
+                # its link is a read failure, not a closed list.
+                raise ListingUnreadable(f"{venue} {date_obj}: Pass link not found on the promoter page after reloads")
             body = page.locator("body").inner_text()
             if is_code_gated(page):
                 title = (page.locator("h1, h2").first.text_content() or "").strip()
@@ -837,7 +892,11 @@ def check_availability(venue, date_obj):
             selects = _selects_by_gender(page)
             # Price evidence from each option's own nearest text; any price -> not eligible.
             priced = " ".join(option_price_text(s["levels"]) for s in selects.values())
-            if not selects or has_positive_price(priced) or not has_free_evidence(priced):
+            if not selects:
+                # No Women/Men quantity boxes rendered at all: the page did not
+                # load its form (the list is posted). Read failure, not closed.
+                raise ListingUnreadable(f"{venue} {date_obj}: guest-list form did not render")
+            if has_positive_price(priced) or not has_free_evidence(priced):
                 return None  # not provably free -> never eligible
             title = (page.locator("h1, h2").first.text_content() or "").strip()
             title = re.sub(r"^Guest List\s*-\s*", "", title)
