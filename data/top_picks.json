@@ -1,8 +1,20 @@
 {
-  "week_start": "2026-10-20",
+  "week_start": "2026-12-01",
   "picks": [
-    {"date": "2026-10-25", "venue": "OMNIA Nightclub", "artist": "JAY-Z hosts Armand de Brignac 20th"},
-    {"date": "2026-10-24", "venue": "OMNIA Nightclub", "artist": "Zedd"},
-    {"date": "2026-10-23", "venue": "JEWEL Nightclub", "artist": "D-Miles"}
+    {
+      "date": "2026-12-03",
+      "venue": "Hakkasan Nightclub",
+      "artist": "Tyga"
+    },
+    {
+      "date": "2026-12-04",
+      "venue": "OMNIA Nightclub",
+      "artist": "Alesso"
+    },
+    {
+      "date": "2026-12-05",
+      "venue": "OMNIA Nightclub",
+      "artist": "Chris Lake"
+    }
   ]
 }

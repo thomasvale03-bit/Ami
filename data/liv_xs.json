@@ -1,9 +1,49 @@
 {
   "week_start": "2026-12-01",
-  "enabled": false,
-  "lineup_flyer": "",
-  "xs_lineup_flyer": "",
-  "events": [],
-  "notes": [],
-  "_comment": "Optional LIV & XS section for the Wednesday 'This Week in Vegas' newsletter. Fill this in when Wednesday's LIV/XS rules arrive (around 7 AM PT), before the 9 AM Vegas send. week_start is that week's Tuesday. Set enabled to true and add events to include the section; leave enabled false, or leave events empty, to omit it. A past or mismatched week_start also omits the section and the rest of the newsletter still sends. Event fields: venue, date (YYYY-MM-DD), weekday (optional), event or headliner, rules (venue terms such as comp/open bar/list times; never promise entry), flyer (optional filename in data/flyers, e.g. 261204_LIV_SOSA.jpg). lineup_flyer is an optional LIV weekend lineup image in data/flyers; xs_lineup_flyer is the optional XS weekly lineup. Weekly lineup flyers appear in the top LINEUP grid with the TAO flyers, not in the lower LIV & XS block. notes is a list of strings (closed nights, etc.). The template always adds 'All subject to capacity.'"
+  "enabled": true,
+  "lineup_flyer": "261201_LIV_weekend-lineup.jpg",
+  "xs_lineup_flyer": "261201_XS_weekend-lineup.jpg",
+  "events": [
+    {
+      "venue": "LIV",
+      "date": "2026-12-04",
+      "weekday": "Fri",
+      "event": "Knock2",
+      "rules": "Ladies and guys comp with open bar, list until 1:30 AM.",
+      "flyer": "261204_LIV_Knock2.jpg"
+    },
+    {
+      "venue": "LIV",
+      "date": "2026-12-05",
+      "weekday": "Sat",
+      "event": "Westend",
+      "rules": "Ladies and guys comp with open bar, list until 2:00 AM.",
+      "flyer": "261205_LIV_Westend.jpg"
+    },
+    {
+      "venue": "LIV",
+      "date": "2026-12-06",
+      "weekday": "Sun",
+      "event": "DJ Five",
+      "rules": "Ladies and guys comp with open bar, list until 2:00 AM.",
+      "flyer": "261206_LIV_DJ-Five.jpg"
+    },
+    {
+      "venue": "XS",
+      "date": "2026-12-04",
+      "weekday": "Fri",
+      "event": "Kaskade",
+      "rules": "Ladies free until 1 AM; guys free until 12 AM, reduced until 1 AM.",
+      "flyer": "261204_XS_Kaskade.jpg"
+    },
+    {
+      "venue": "XS",
+      "date": "2026-12-05",
+      "weekday": "Sat",
+      "event": "Diplo",
+      "rules": "Ladies free until 1 AM; guys free until 12 AM, reduced until 1 AM.",
+      "flyer": "261205_XS_Diplo.jpg"
+    }
+  ],
+  "notes": []
 }
