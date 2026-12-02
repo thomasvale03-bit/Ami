@@ -102,6 +102,13 @@ def test_books_on_urvenue_and_confirms_once(tmp_path, venue, canon):
         assert "wynn" not in (guest["text"] + guest["html"]).lower()
         assert "LIV night terms MISSING" in team["text"]
         assert "grab your passes" not in guest["html"] and "show it with your ID" in guest["html"]
+        # Ticket-in banner is at the top (after the greeting) and inside the LIV block.
+        assert guest["html"].count("Save or Screenshot This EMAIL to get in") >= 2
+        assert "<!-- Ticket-in banner -->" in guest["html"]
+        assert guest["html"].index("<!-- Ticket-in banner -->") < guest["html"].index("<!-- Nights -->")
+        assert "border:3px solid #D4AF37" in guest["html"] and "font-size:22px" in guest["html"]
+        assert guest["text"].index("Save or Screenshot This EMAIL to get in") < guest["text"].index(
+            "You're on the Playmaker Entertainment guest list")
     assert "urvenue" in team["text"] and "General List" in team["text"] and "Amy Ref: u" in team["text"]
     for p in api.sent:
         body = (p["text"] + p["html"] + p["subject"]).lower()
@@ -312,6 +319,8 @@ def test_xs_confirmation_has_no_liv_block(tmp_path):
     s.enqueue("w", raw(venues=["XS"]), NOW)
     assert worker.run_once()["status"] == "done"
     assert "TOM\u2019s V" not in api.sent[0]["text"] and _alerts(tmp_path) == []
+    assert "<!-- Ticket-in banner -->" not in api.sent[0]["html"]
+    assert "Save or Screenshot This EMAIL to get in" not in api.sent[0]["html"]
 
 
 def test_rules_file_template_has_no_real_nights(tmp_path, monkeypatch):
@@ -701,3 +710,23 @@ def test_browser_no_items_popup_is_closed_not_error(site_browser):
         assert exc.value.status == "no guest list items" and "Tiesto" in exc.value.event
     finally:
         site.__exit__()
+
+
+def test_ticket_in_banner_helpers():
+    import worker_emails as we
+    text = we.ticket_in_text()
+    assert we.TICKET_IN_LINE in text
+    assert we.TICKET_IN_EMOJI in text
+    assert text.startswith("=" * 32)
+    top = we._ticket_in_banner_html()
+    compact = we._ticket_in_banner_html(compact=True)
+    assert we.TICKET_IN_MARK in top and we.TICKET_IN_MARK not in compact
+    assert we.TICKET_IN_LINE in top and we.TICKET_IN_LINE in compact
+    assert "border:3px solid #D4AF37" in top and "border:2px solid #D4AF37" in compact
+    assert "font-size:22px" in top and "font-size:18px" in compact
+    assert 'bgcolor="#1a1508"' in top and "linear-gradient(#1a1508,#1a1508)" in top
+    page = "HERO\n    <!-- Nights -->\nNIGHTS"
+    out = we._inject_ticket_in_banner(page)
+    assert out.index(we.TICKET_IN_MARK) < out.index("<!-- Nights -->")
+    assert we._inject_ticket_in_banner(out) == out  # idempotent
+    assert we._inject_ticket_in_banner("no marker") == "no marker"
