@@ -139,6 +139,9 @@ LIV_BOTTOM = ("-IMPORTANT-", "\U0001F6A8come earlier to avoid a big line wait & 
               "NO ATHLETIC GEAR", "NO SHORTS(men)", "", "\U0001F525This Email Is Your Ticket \U0001F525", "",
               "*U R on TOM Vale (PME) guestlist", "-Show this EMAIL at Check in & ID")
 LIV_NO_TERMS = "Guestlist terms will be confirmed"
+TICKET_IN_LINE = LIV_TOP[3]  # this email is the door ticket for LIV / LIV Beach
+TICKET_IN_MARK = "<!-- Ticket-in banner -->"
+TICKET_IN_EMOJI = "\U0001F39F\uFE0F"  # 🎟️
 
 
 def is_liv(b):
@@ -188,12 +191,70 @@ def liv_missing(bookings, rules=None):
             if is_liv(b) and not liv_rules.has_terms(liv_rules.for_night(b["venue"], b["date"], rules))]
 
 
+def ticket_in_text():
+    """Plain-text ticket-in callout, used at the top of LIV guest emails and
+    inside the LIV terms block. Keep TICKET_IN_LINE wording exact."""
+    bar = "=" * 32
+    return f"{bar}\n{TICKET_IN_EMOJI}  {TICKET_IN_LINE}\n{bar}"
+
+
+def _ticket_in_banner_html(compact=False):
+    """High-contrast table-based ticket-in banner for Gmail / iPhone Mail.
+
+    Explicit bgcolor + linear-gradient backgrounds so the gold border and
+    light text stay readable if a client ignores color-scheme:light only
+    (common in iOS dark mode). compact=True is the in-card version.
+    """
+    e = _html.escape
+    pad = "14px 16px 16px 16px" if compact else "20px 18px 22px 18px"
+    kicker_size = "11px" if compact else "12px"
+    line_size = "18px" if compact else "22px"
+    line_height = "24px" if compact else "28px"
+    border = "2px" if compact else "3px"
+    bar = "4px" if compact else "6px"
+    inner = (
+        f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+        f'bgcolor="#1a1508" style="background-color:#1a1508;background-image:linear-gradient(#1a1508,#1a1508);'
+        f'border:{border} solid #D4AF37;border-radius:10px;">\n'
+        f'        <tr><td height="{bar}" bgcolor="#D4AF37" style="height:{bar};line-height:{bar};font-size:0;'
+        f'background-color:#D4AF37;background-image:linear-gradient(#D4AF37,#F7DD72,#D4AF37);'
+        f'border-radius:7px 7px 0 0;">&nbsp;</td></tr>\n'
+        f'        <tr><td align="center" bgcolor="#1a1508" style="padding:{pad};background-color:#1a1508;'
+        f'background-image:linear-gradient(#1a1508,#1a1508);">\n'
+        f'          <p style="margin:0 0 8px 0;font-family:\'Inter\',Helvetica,Arial,sans-serif;'
+        f'font-size:{kicker_size};line-height:16px;letter-spacing:3px;text-transform:uppercase;'
+        f'color:#D4AF37;font-weight:700;">This email is your ticket</p>\n'
+        f'          <p style="margin:0;font-family:\'Inter\',Helvetica,Arial,sans-serif;font-size:{line_size};'
+        f'line-height:{line_height};color:#FFFFFF;font-weight:700;">{TICKET_IN_EMOJI} {e(TICKET_IN_LINE)}</p>\n'
+        f'        </td></tr>\n'
+        f'      </table>'
+    )
+    if compact:
+        return f'      {inner}\n'
+    return (
+        f'    {TICKET_IN_MARK}\n'
+        f'    <tr><td bgcolor="#0d0d0d" class="px bg-card" style="background-color:#0d0d0d;background-image:'
+        f'linear-gradient(#0d0d0d,#0d0d0d);padding:18px 40px 0 40px;">\n'
+        f'      {inner}\n'
+        f'    </td></tr>\n\n'
+    )
+
+
+def _inject_ticket_in_banner(page):
+    """Place the ticket-in banner just after the greeting/headline, before the
+    Your Nights card. No-op when the page has no Nights marker or already has
+    the banner."""
+    if TICKET_IN_MARK in page or "<!-- Nights -->" not in page:
+        return page
+    return page.replace("<!-- Nights -->", _ticket_in_banner_html() + "    <!-- Nights -->", 1)
+
+
 def urvenue_note(bookings, rules=None):
     """Tom's LIV / LIV Beach guest-list text (Thomas, Nov 21 2026)."""
     groups = liv_nights(bookings, rules)
     if not groups:
         return ""
-    lines = list(LIV_TOP)
+    lines = list(LIV_TOP[:3]) + [ticket_in_text()]
     for venue, blocks in groups:
         lines += ["", LIV_HEADINGS[venue]]
         for block in blocks:
@@ -215,8 +276,8 @@ def _liv_html(bookings, rules=None):
         '<p style="margin:0 0 2px 0;font-family:\'Playfair Display\',Georgia,serif;font-size:22px;line-height:28px;'
         f'color:#FFFFFF;font-weight:700;">{e(LIV_TOP[0])}</p>',
         p.format(e(LIV_TOP[1])),
-        '<p style="margin:12px 0 0 0;font-family:\'Inter\',Helvetica,Arial,sans-serif;font-size:15px;color:#FFFFFF;">'
-        f'<strong>{e(LIV_TOP[3])}</strong></p>',
+        '<p style="margin:14px 0 0 0;">&nbsp;</p>',
+        _ticket_in_banner_html(compact=True).rstrip(),
     ]
     for venue, blocks in groups:
         parts.append(gold.format(e(LIV_HEADINGS[venue])))
@@ -345,6 +406,7 @@ def _urvenue_html(page, bookings, email=None, rules=None):
     liv = _liv_html(bookings, rules)
     if liv:
         parts.append(liv)
+        page = _inject_ticket_in_banner(page)
     if not parts:
         return page
     only = all(is_urvenue(b) for b in bookings)
@@ -392,6 +454,7 @@ def guest_email(request, bookings, update=False, pending=None):
         import liv_rules
         rules = liv_rules.load()  # read at send time: Tom edits it weekly
     liv_text = urvenue_note(bookings, rules)
+    ticket_top = (ticket_in_text() + "\n\n") if liv_text else ""
     lines = []
     for b in sorted(bookings, key=lambda b: (b["date"], b["venue"])):
         event = (b.get("event") or "").strip()
@@ -408,7 +471,7 @@ def guest_email(request, bookings, update=False, pending=None):
                 if b.get("fallback") and b.get("fallback_from")]
     text = "\n\n".join([
         f"Hi {first},",
-        ((UPDATE_NOTE + "\n\n") if update else "")
+        ticket_top + ((UPDATE_NOTE + "\n\n") if update else "")
         + (("\n".join(dict.fromkeys(reroutes)) + "\n\n") if reroutes else "")
         + "You're on the Playmaker Entertainment guest list. Here's what you're set for:\n" + "\n".join(lines)
         + "\n\n" + CAPACITY_LINE
