@@ -17,6 +17,20 @@ PHOENIX = ZoneInfo('America/Phoenix')
 HELD_REFS = frozenset({'1a1b3491f8da2fff', '1a1b3778ba3bf808'})
 
 
+def _is_capped_party(record, party, expected):
+    """An open list capped each gender below the ask (TAO max 10F/10M): the worker books
+    the list's max and records capped_from == the source party (Tom, Dec 3 2026)."""
+    capped_from = record.get('capped_from')
+    if not isinstance(party, dict) or capped_from != expected:
+        return False
+    try:
+        return all(0 < int(party.get(k)) <= int(expected[k]) for k in ('male_count', 'female_count')
+                   if int(expected[k]) > 0) and all(int(party.get(k) or 0) == 0
+                   for k in ('male_count', 'female_count') if int(expected[k]) == 0)
+    except (TypeError, ValueError):
+        return False
+
+
 def enabled():
     return os.environ.get('AMY_QUEUE_ENABLED', '').lower() == 'true'
 
@@ -252,7 +266,7 @@ def validate_completion(raw, metadata, require_team_receipt=True):
             import request_plan
             female, male = request_plan.party_for_night(raw, night)
             expected_party = {'male_count': int(male), 'female_count': int(female)}
-            if party != expected_party:
+            if party != expected_party and not _is_capped_party(record, party, expected_party):
                 raise Conflict('Receipt party counts must match the source')
             if record.get('closed') or record.get('access_code_required'):
                 raise Conflict('Closed/access-code lists cannot be marked booked')

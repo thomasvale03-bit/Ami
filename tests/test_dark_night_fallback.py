@@ -379,3 +379,44 @@ def test_lavo_on_a_dark_day_is_skipped_without_lookup(tmp_path):
     venues = sorted((b["venue"], b["date"]) for b in s.get("l")["metadata"]["evidence"]["bookings"])
     assert ("LAVO Party Brunch", "2026-11-14") in venues
     assert ("LAVO Party Brunch", "2026-11-13") not in venues
+
+
+# Tom (Dec 3 2026): an OPEN list that caps each gender (TAO max 10F / 10M) is not a closed
+# list. Abigail Berry's 15F/15M Ritual Sundays order got an "On hold" email while TAO and
+# OMNIA were both open. Book the list's max, tell the guest, never hold.
+class CappedTao(MapTao):
+    def listing(self, venue, night):
+        item = super().listing(venue, night)
+        if item:
+            item["capacity"] = {"female": 10, "male": 10}
+        return item
+
+
+def test_party_over_list_max_books_the_max_and_never_holds(tmp_path):
+    s, api, worker = make(tmp_path, tao=CappedTao({("TAO Nightclub", "2026-12-20")}))
+    s.enqueue("cap", raw(venues=["TAO Nightclub"], start_date="2026-12-20", end_date="2026-12-20",
+                         female_count="15", male_count="15"), NOW)
+    result = worker.run_once()
+    assert result["status"] == "done", result
+    assert worker.tao.guest_parties[0]["female_count"] == 10 and worker.tao.guest_parties[0]["male_count"] == 10
+    booking = s.get("cap")["metadata"]["evidence"]["bookings"][0]
+    assert booking["venue"] == "TAO Nightclub" and not booking.get("fallback")
+    assert booking["party"] == {"female_count": 10, "male_count": 10}
+    assert booking["capped_from"] == {"female_count": 15, "male_count": 15}
+    guest, team = api.sent[0], api.sent[1]
+    assert "on hold" not in guest["subject"].lower()
+    assert "10 female guests and 10 male guests" in guest["text"] and "VIP table" in guest["text"]
+    assert "skip" not in guest["text"].lower()
+    assert "guest list takes a limited number" in guest["html"]
+    assert "booked 10F 10M" in team["text"] and "asked for 15F 15M" in team["text"]
+
+
+def test_party_within_list_max_is_untouched(tmp_path):
+    s, api, worker = make(tmp_path, tao=CappedTao({("TAO Nightclub", "2026-12-20")}))
+    s.enqueue("ok", raw(venues=["TAO Nightclub"], start_date="2026-12-20", end_date="2026-12-20",
+                        female_count="10", male_count="4"), NOW)
+    assert worker.run_once()["status"] == "done"
+    booking = s.get("ok")["metadata"]["evidence"]["bookings"][0]
+    assert booking["party"] == {"female_count": 10, "male_count": 4}
+    assert "capped_from" not in booking
+    assert "limited number of guests" not in api.sent[0]["text"]

@@ -502,6 +502,24 @@ def box_lock(ref):
     return browser_lock.held(f"worker:{ref}")
 
 
+def _clamp_party_to_capacity(party, capacity):
+    """Cap each gender at the open list's max quantity. Returns (party, capped_from);
+    capped_from is None when nothing changed or capacity is unknown. A gender whose
+    max is below 1 is left alone so the normal unavailable path still runs."""
+    if not isinstance(capacity, dict):
+        return party, None
+    clamped, changed = dict(party), False
+    for gender, key in (("female", "female_count"), ("male", "male_count")):
+        try:
+            limit = int(capacity.get(gender) or 0)
+        except (TypeError, ValueError):
+            continue
+        if limit >= 1 and int(party.get(key) or 0) > limit:
+            clamped[key] = limit
+            changed = True
+    return (clamped, dict(party)) if changed else (party, None)
+
+
 class Worker:
     def __init__(self, api, ledger, tao=None, drais=None, *, mode="dry-run", evidence_dir=None,
                  now=None, sleep=time.sleep, email_wait_seconds=None, alerts=None,
@@ -1259,6 +1277,10 @@ class Worker:
         if listing.get("listing_type") != "Passes" or listing.get("price", 0) != 0:
             raise Stop("manual", f"{venue} {night}: listing is not a free guest-list pass", kind="unavailable")
         party = self._night_party(request, night)
+        # An OPEN list that caps each gender (TAO guest lists top out at 10 women /
+        # 10 men) is not a closed list. Book the most it allows and tell the guest
+        # (Tom, Dec 3 2026: never hold when a list is open).
+        party, capped_from = _clamp_party_to_capacity(party, listing.get("capacity"))
         guest = {**request, "female_count": party["female_count"], "male_count": party["male_count"]}
         shot = self._shot_path(ref, venue, night, "rehearsal" if rehearse else "confirmation")
 
@@ -1304,6 +1326,8 @@ class Worker:
                            kind="form_error")
             raise Stop("manual", f"{venue} {night}: not submitted — {reason}", **({"kind": kind} if kind else {}))
         record = {"verified": True, "venue": venue, "date": night, "order_id": result["confirmation_id"], "party": party}
+        if capped_from:
+            record["capped_from"] = capped_from
         if result.get("no_order_id"):
             record["no_order_id"] = True
         meta = {"event": result.get("event") or listing.get("event"), "event_time": listing.get("event_time"),

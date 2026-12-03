@@ -442,6 +442,27 @@ def _card_event(b):
     return " \u00b7 ".join(x for x in (event, when) if x) or b.get("event")
 
 
+def cap_note(bookings):
+    """Guest-facing line when an open list's per-gender max trimmed the party."""
+    capped = [b for b in bookings if b.get("capped_from") and b.get("party")]
+    if not capped:
+        return ""
+    b = capped[0]
+    got = _party(b["party"].get("female_count"), b["party"].get("male_count"))
+    return (f"Heads up: this guest list takes a limited number of guests per list, so we signed you up for {got}. "
+            "For the rest of your group, a VIP table is the best way to get everyone in together. "
+            "Reply to this email and we'll help set one up.")
+
+
+def booked_party_size(request, bookings):
+    """Party size for the confirmation: the trimmed party when an open list capped it."""
+    capped = [b for b in bookings if b.get("capped_from") and b.get("party")]
+    if capped:
+        return max(html_emails.party_size(b["party"].get("female_count"), b["party"].get("male_count"))
+                   for b in capped)
+    return html_emails.party_size(request["female_count"], request["male_count"])
+
+
 def guest_email(request, bookings, update=False, pending=None):
     """bookings: [{venue, date, event, event_time, order_id}] (TAO only).
     pending: [(venue, iso)] nights of this request not bookable yet."""
@@ -475,6 +496,7 @@ def guest_email(request, bookings, update=False, pending=None):
         + (("\n".join(dict.fromkeys(reroutes)) + "\n\n") if reroutes else "")
         + "You're on the Playmaker Entertainment guest list. Here's what you're set for:\n" + "\n".join(lines)
         + "\n\n" + CAPACITY_LINE
+        + (("\n\n" + cap_note(bookings)) if cap_note(bookings) else "")
         + (("\n\n" + waiting) if waiting else "")
         + (("\n\n" + wynn_note(bookings, request["email"], rules)) if wynn_note(bookings) else "")
         + (("\n\n" + liv_text) if liv_text else ""),
@@ -487,8 +509,8 @@ def guest_email(request, bookings, update=False, pending=None):
             for b in sorted(bookings, key=lambda b: (b["date"], b["venue"]))]
     fallback_nights = [html_emails._short_date(b["date"]) for b in bookings if b.get("fallback")]
     html = html_emails.render_confirmation(
-        first, rows, html_emails.party_size(request["female_count"], request["male_count"]),
-        " ".join(x for x in ((UPDATE_NOTE if update else ""), waiting) if x) or None,
+        first, rows, booked_party_size(request, bookings),
+        " ".join(x for x in ((UPDATE_NOTE if update else ""), cap_note(bookings), waiting) if x) or None,
         fallback_nights=fallback_nights or None,
         fallback_headline=" ".join(dict.fromkeys(reroutes)) or None)
     html = _urvenue_html(html, bookings, request["email"], rules)
@@ -519,6 +541,10 @@ def team_email(ref, raw, request, bookings, update=False, pending=None):
         when = f" - {b['event_time']}" if b.get("event_time") else ""
         f, m = request_plan.party_for_night(raw, b["date"], request["female_count"], request["male_count"])
         party_bit = f" ({f}F {m}M)" if per_night else ""
+        if b.get("capped_from") and b.get("party"):
+            bp = b["party"]
+            party_bit += (f" (booked {bp.get('female_count')}F {bp.get('male_count')}M: the list's max; "
+                          f"guest asked for {b['capped_from'].get('female_count')}F {b['capped_from'].get('male_count')}M)")
         nights.append(f"{_long(b['date'])} — {b['venue']}" + (f" ({event}{when})" if event else "")
                       + party_bit
                       + (f"\n✅ Added to the {b['venue']} guest list on urvenue ({b.get('list_item') or 'General List'}, "
