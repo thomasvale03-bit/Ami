@@ -381,42 +381,134 @@ def test_lavo_on_a_dark_day_is_skipped_without_lookup(tmp_path):
     assert ("LAVO Party Brunch", "2026-11-13") not in venues
 
 
-# Tom (Dec 3 2026): an OPEN list that caps each gender (TAO max 10F / 10M) is not a closed
-# list. Abigail Berry's 15F/15M Ritual Sundays order got an "On hold" email while TAO and
-# OMNIA were both open. Book the list's max, tell the guest, never hold.
+# Tom (Dec 3 2026): an OPEN list that caps each submission (TAO max 10F / 10M) is not a
+# closed list. Abigail Berry's 15F/15M Ritual Sundays order got an "On hold" email while TAO and
+# OMNIA were both open. Make as many submissions on the list as the full party needs.
+import booking_worker as bw
+
+
 class CappedTao(MapTao):
+    def __init__(self, open_nights, refuse=None, uncertain_on=None):
+        super().__init__(open_nights)
+        self.refuse = refuse or {}          # (venue, nth submit at that venue) -> reason
+        self.uncertain_on = uncertain_on    # nth submit overall that raises SubmissionUncertain
+        self.log = []
+
     def listing(self, venue, night):
         item = super().listing(venue, night)
         if item:
             item["capacity"] = {"female": 10, "male": 10}
+            item["event"] = f"Guest List - {venue}"
         return item
 
+    def submit(self, listing, guest, *, rehearse, screenshot_path, before_submit):
+        venue = listing["event"].replace("Guest List - ", "")
+        nth = 1 + sum(1 for v, _, _ in self.log if v == venue)
+        self.log.append((venue, guest["female_count"], guest["male_count"]))
+        if (venue, nth) in self.refuse:
+            return {"verified": False, "reason": self.refuse[(venue, nth)]}
+        if self.uncertain_on == len(self.log):
+            before_submit()
+            import tao_portal
+            raise tao_portal.SubmissionUncertain("spinner")
+        before_submit()
+        n = len(self.log)
+        return {"verified": True, "confirmation_id": f"ORDER-{n}",
+                "confirmation_url": f"https://tickets.taogroup.com/orders/confirmation/order-{n}"}
 
-def test_party_over_list_max_books_the_max_and_never_holds(tmp_path):
+
+def _big(**kw):
+    return raw(venues=["TAO Nightclub"], start_date="2026-12-20", end_date="2026-12-20",
+               female_count="15", male_count="15", **kw)
+
+
+def test_split_party_chunks():
+    cap = {"female": 10, "male": 10}
+    assert bw._split_party({"female_count": 15, "male_count": 15}, cap) == [
+        {"female_count": 10, "male_count": 10}, {"female_count": 5, "male_count": 5}]
+    assert bw._split_party({"female_count": 25, "male_count": 3}, cap) == [
+        {"female_count": 10, "male_count": 3}, {"female_count": 10, "male_count": 0},
+        {"female_count": 5, "male_count": 0}]
+    assert bw._split_party({"female_count": 10, "male_count": 10}, cap) == [{"female_count": 10, "male_count": 10}]
+    assert bw._split_party({"female_count": 15, "male_count": 0}, None) == [{"female_count": 15, "male_count": 0}]
+    assert len(bw._split_party({"female_count": 15, "male_count": 15}, {"female": 0, "male": 10})) == 1
+
+
+def test_party_over_cap_is_split_on_the_same_list_one_confirmation_no_hold(tmp_path):
     s, api, worker = make(tmp_path, tao=CappedTao({("TAO Nightclub", "2026-12-20")}))
-    s.enqueue("cap", raw(venues=["TAO Nightclub"], start_date="2026-12-20", end_date="2026-12-20",
-                         female_count="15", male_count="15"), NOW)
+    s.enqueue("cap", _big(), NOW)
     result = worker.run_once()
     assert result["status"] == "done", result
-    assert worker.tao.guest_parties[0]["female_count"] == 10 and worker.tao.guest_parties[0]["male_count"] == 10
-    booking = s.get("cap")["metadata"]["evidence"]["bookings"][0]
-    assert booking["venue"] == "TAO Nightclub" and not booking.get("fallback")
-    assert booking["party"] == {"female_count": 10, "male_count": 10}
-    assert booking["capped_from"] == {"female_count": 15, "male_count": 15}
-    guest, team = api.sent[0], api.sent[1]
+    assert worker.tao.log == [("TAO Nightclub", 10, 10), ("TAO Nightclub", 5, 5)]
+    bookings = s.get("cap")["metadata"]["evidence"]["bookings"]
+    assert len(bookings) == 1
+    b = bookings[0]
+    assert b["venue"] == "TAO Nightclub" and not b.get("fallback")
+    assert b["party"] == {"female_count": 15, "male_count": 15}
+    assert b["order_ids"] == ["ORDER-1", "ORDER-2"] and b["order_id"] == "ORDER-1"
+    assert [x["party"] for x in b["splits"]] == [{"female_count": 10, "male_count": 10},
+                                                 {"female_count": 5, "male_count": 5}]
+    assert "remainder" not in b
+    assert [m["to"] for m in api.sent] == ["guest@example.invalid", "team@playmakerentertainment.com"]
+    guest, team = api.sent
     assert "on hold" not in guest["subject"].lower()
-    assert "10 female guests and 10 male guests" in guest["text"] and "VIP table" in guest["text"]
-    assert "skip" not in guest["text"].lower()
-    assert "guest list takes a limited number" in guest["html"]
-    assert "booked 10F 10M" in team["text"] and "asked for 15F 15M" in team["text"]
+    assert "ORDER-1 + ORDER-2" in guest["text"]
+    assert "30 guests" in guest["html"] or "30" in guest["html"]
+    assert "vip" not in guest["text"].lower() and "skip" not in guest["text"].lower()
+    assert "submitted in 2 parts" in team["text"] and "10F 10M (ORDER-1) + 5F 5M (ORDER-2)" in team["text"]
 
 
-def test_party_within_list_max_is_untouched(tmp_path):
+def test_second_submission_refused_sends_remainder_to_another_open_list(tmp_path):
+    tao = CappedTao({("TAO Nightclub", "2026-12-20"), ("OMNIA Nightclub", "2026-12-20")},
+                    refuse={("TAO Nightclub", 2): "Female Guest List quantity 5 is not available"})
+    s, api, worker = make(tmp_path, tao=tao)
+    s.enqueue("cap2", _big(), NOW)
+    result = worker.run_once()
+    assert result["status"] == "done", result
+    assert tao.log[:3] == [("TAO Nightclub", 10, 10), ("TAO Nightclub", 5, 5), ("OMNIA Nightclub", 5, 5)]
+    bookings = {b["venue"]: b for b in s.get("cap2")["metadata"]["evidence"]["bookings"]}
+    assert bookings["TAO Nightclub"]["party"] == {"female_count": 10, "male_count": 10}
+    assert bookings["OMNIA Nightclub"]["party"] == {"female_count": 5, "male_count": 5}
+    assert bookings["OMNIA Nightclub"]["split_of"] == "TAO Nightclub"
+    assert not bookings["OMNIA Nightclub"].get("fallback")
+    assert [m["to"] for m in api.sent] == ["guest@example.invalid", "team@playmakerentertainment.com"]
+    guest, team = api.sent
+    assert "split across" in guest["text"] and "couldn't get you on" not in guest["text"]
+    assert "remainder of the party (5F 5M)" in team["text"]
+
+
+def test_remainder_with_no_open_list_retries_without_hold_and_never_rebooks_first_part(tmp_path):
+    tao = CappedTao({("TAO Nightclub", "2026-12-20")},
+                    refuse={("TAO Nightclub", 2): "Female Guest List quantity 5 is not available"})
+    s, api, worker = make(tmp_path, tao=tao)
+    s.enqueue("cap3", _big(), NOW)
+    result = worker.run_once()
+    assert result["status"] == "retry", result
+    assert api.sent == []  # no hold email, no confirmation yet
+    first_pass = len(tao.log)
+    assert tao.log[0] == ("TAO Nightclub", 10, 10)
+    # Next pass: the 10/10 is never resubmitted; only the remainder is attempted again.
+    worker.run_once()
+    assert ("TAO Nightclub", 10, 10) not in tao.log[first_pass:]
+
+
+def test_unconfirmed_second_submission_is_never_resubmitted(tmp_path):
+    tao = CappedTao({("TAO Nightclub", "2026-12-20")}, uncertain_on=2)
+    s, api, worker = make(tmp_path, tao=tao)
+    s.enqueue("cap4", _big(), NOW)
+    result = worker.run_once()
+    assert result["status"] in ("uncertain", "manual"), result
+    count = len(tao.log)
+    worker.run_once()
+    assert len(tao.log) == count
+    assert api.sent == []
+
+
+def test_party_within_cap_is_one_submission(tmp_path):
     s, api, worker = make(tmp_path, tao=CappedTao({("TAO Nightclub", "2026-12-20")}))
     s.enqueue("ok", raw(venues=["TAO Nightclub"], start_date="2026-12-20", end_date="2026-12-20",
                         female_count="10", male_count="4"), NOW)
     assert worker.run_once()["status"] == "done"
-    booking = s.get("ok")["metadata"]["evidence"]["bookings"][0]
-    assert booking["party"] == {"female_count": 10, "male_count": 4}
-    assert "capped_from" not in booking
-    assert "limited number of guests" not in api.sent[0]["text"]
+    assert worker.tao.log == [("TAO Nightclub", 10, 4)]
+    b = s.get("ok")["metadata"]["evidence"]["bookings"][0]
+    assert "order_ids" not in b and "splits" not in b

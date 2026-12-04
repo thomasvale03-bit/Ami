@@ -70,7 +70,7 @@ def update_subject(subject, bookings):
     # urvenue refs (UV-...) are internal and never shown to the guest; those
     # nights are named by venue + date instead, which keeps each update's
     # subject unique for /send-branded dedupe (Thomas, Nov 21 2026).
-    ids = sorted({str(b.get("order_id"))[:8] for b in bookings if b.get("order_id") and not is_urvenue(b) and not is_tao_no_order(b)})
+    ids = sorted({i[:8] for b in bookings if b.get("order_id") and not is_urvenue(b) and not is_tao_no_order(b) for i in order_ids_of(b)})
     uv = sorted({(b["date"], b["venue"]) for b in bookings if is_urvenue(b) or is_tao_no_order(b)})
     parts = ([f"Order {' + '.join(ids)}"] if ids else []) + [
         f"{v} {date.fromisoformat(d).strftime('%b')} {date.fromisoformat(d).day}" for d, v in uv]
@@ -94,6 +94,30 @@ URVENUE_SYSTEM = "urvenue"
 
 def is_urvenue(b):
     return (b or {}).get("system") == URVENUE_SYSTEM
+
+
+def order_ids_of(b):
+    """Every order behind one booking row (a capped list takes several submissions)."""
+    ids = [str(i) for i in (b.get("order_ids") or []) if i]
+    return ids or ([str(b["order_id"])] if b.get("order_id") else [])
+
+
+def order_label(b):
+    return " + ".join(order_ids_of(b))
+
+
+def split_note(bookings):
+    """Guest-facing line when part of the party went to a second list."""
+    parts = [b for b in bookings if b.get("split_of") and b.get("party")]
+    if not parts:
+        return ""
+    bits = []
+    for b in sorted(bookings, key=lambda b: (b["date"], b["venue"])):
+        if b.get("party") and (b.get("split_of") or any(x.get("split_of") == b["venue"] and x["date"] == b["date"]
+                                                        for x in parts)):
+            bits.append(f"{b['venue']} ({_party(b['party'].get('female_count'), b['party'].get('male_count'))})")
+    return ("That list only takes so many guests at a time, so your group is split across: "
+            + " and ".join(bits) + ". Everyone in your party is on a guest list.")
 
 
 def is_tao_no_order(b):
@@ -442,27 +466,6 @@ def _card_event(b):
     return " \u00b7 ".join(x for x in (event, when) if x) or b.get("event")
 
 
-def cap_note(bookings):
-    """Guest-facing line when an open list's per-gender max trimmed the party."""
-    capped = [b for b in bookings if b.get("capped_from") and b.get("party")]
-    if not capped:
-        return ""
-    b = capped[0]
-    got = _party(b["party"].get("female_count"), b["party"].get("male_count"))
-    return (f"Heads up: this guest list takes a limited number of guests per list, so we signed you up for {got}. "
-            "For the rest of your group, a VIP table is the best way to get everyone in together. "
-            "Reply to this email and we'll help set one up.")
-
-
-def booked_party_size(request, bookings):
-    """Party size for the confirmation: the trimmed party when an open list capped it."""
-    capped = [b for b in bookings if b.get("capped_from") and b.get("party")]
-    if capped:
-        return max(html_emails.party_size(b["party"].get("female_count"), b["party"].get("male_count"))
-                   for b in capped)
-    return html_emails.party_size(request["female_count"], request["male_count"])
-
-
 def guest_email(request, bookings, update=False, pending=None):
     """bookings: [{venue, date, event, event_time, order_id}] (TAO only).
     pending: [(venue, iso)] nights of this request not bookable yet."""
@@ -483,7 +486,7 @@ def guest_email(request, bookings, update=False, pending=None):
             show = ", ".join(x for x in (event, (b.get("event_time") or "").strip()) if x)
             inner = f"{show} — on the guest list" if show else "on the guest list"
         else:
-            inner = f"{event} — Order ID {b['order_id']}" if event else f"Order ID {b['order_id']}"
+            inner = f"{event} — Order ID {order_label(b)}" if event else f"Order ID {order_label(b)}"
         lines.append(f"{_long(b['date'])} - {b['venue']} ({inner})")
         if b.get("fallback") and not b.get("fallback_from"):
             lines.append(notice)
@@ -496,7 +499,7 @@ def guest_email(request, bookings, update=False, pending=None):
         + (("\n".join(dict.fromkeys(reroutes)) + "\n\n") if reroutes else "")
         + "You're on the Playmaker Entertainment guest list. Here's what you're set for:\n" + "\n".join(lines)
         + "\n\n" + CAPACITY_LINE
-        + (("\n\n" + cap_note(bookings)) if cap_note(bookings) else "")
+        + (("\n\n" + split_note(bookings)) if split_note(bookings) else "")
         + (("\n\n" + waiting) if waiting else "")
         + (("\n\n" + wynn_note(bookings, request["email"], rules)) if wynn_note(bookings) else "")
         + (("\n\n" + liv_text) if liv_text else ""),
@@ -509,8 +512,8 @@ def guest_email(request, bookings, update=False, pending=None):
             for b in sorted(bookings, key=lambda b: (b["date"], b["venue"]))]
     fallback_nights = [html_emails._short_date(b["date"]) for b in bookings if b.get("fallback")]
     html = html_emails.render_confirmation(
-        first, rows, booked_party_size(request, bookings),
-        " ".join(x for x in ((UPDATE_NOTE if update else ""), cap_note(bookings), waiting) if x) or None,
+        first, rows, html_emails.party_size(request["female_count"], request["male_count"]),
+        " ".join(x for x in ((UPDATE_NOTE if update else ""), split_note(bookings), waiting) if x) or None,
         fallback_nights=fallback_nights or None,
         fallback_headline=" ".join(dict.fromkeys(reroutes)) or None)
     html = _urvenue_html(html, bookings, request["email"], rules)
@@ -541,16 +544,20 @@ def team_email(ref, raw, request, bookings, update=False, pending=None):
         when = f" - {b['event_time']}" if b.get("event_time") else ""
         f, m = request_plan.party_for_night(raw, b["date"], request["female_count"], request["male_count"])
         party_bit = f" ({f}F {m}M)" if per_night else ""
-        if b.get("capped_from") and b.get("party"):
-            bp = b["party"]
-            party_bit += (f" (booked {bp.get('female_count')}F {bp.get('male_count')}M: the list's max; "
-                          f"guest asked for {b['capped_from'].get('female_count')}F {b['capped_from'].get('male_count')}M)")
+        if len(b.get("splits") or []) > 1:
+            party_bit += " — submitted in " + str(len(b["splits"])) + " parts: " + " + ".join(
+                f"{sp['party'].get('female_count')}F {sp['party'].get('male_count')}M ({sp['order_id']})"
+                for sp in b["splits"])
+        if b.get("split_of"):
+            bp = b.get("party") or {}
+            party_bit += (f" — remainder of the party ({bp.get('female_count')}F {bp.get('male_count')}M), "
+                          f"booked here because {b['split_of']} could not take it")
         nights.append(f"{_long(b['date'])} — {b['venue']}" + (f" ({event}{when})" if event else "")
                       + party_bit
                       + (f"\n✅ Added to the {b['venue']} guest list on urvenue ({b.get('list_item') or 'General List'}, "
                          f"owner Thomas Vale) — Ref {b['order_id']}" if is_urvenue(b)
                          else f"\n✅ Signed up — {b['order_id']}" if is_tao_no_order(b)
-                         else f"\n✅ Signed up — Order ID {b['order_id']}")
+                         else f"\n✅ Signed up — Order ID {order_label(b)}")
                       + (f"\n{b['confirmation_url']}" if b.get("confirmation_url") else ""))
     text = "\n".join([
         ("Updated — no action needed. Another order was added for this guest (new order, added venue or "
@@ -938,7 +945,7 @@ def door_guest_email(key, request, bookings, raw=None, pending=None):
             list_lines.append(f"{html_emails._short_date(b['date'])} - {vname}")
         else:
             event = (b.get("event") or "").strip()
-            oid = f"Order ID {b['order_id']}" if b.get("order_id") and not is_tao_no_order(b) else "on the guest list"
+            oid = f"Order ID {order_label(b)}" if b.get("order_id") and not is_tao_no_order(b) else "on the guest list"
             list_lines.append(f"{html_emails._short_date(b['date'])} - {b['venue']} ("
                               + (f"{event} — {oid}" if event else oid) + ")")
             if b.get("fallback"):

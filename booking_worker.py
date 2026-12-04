@@ -502,22 +502,39 @@ def box_lock(ref):
     return browser_lock.held(f"worker:{ref}")
 
 
-def _clamp_party_to_capacity(party, capacity):
-    """Cap each gender at the open list's max quantity. Returns (party, capped_from);
-    capped_from is None when nothing changed or capacity is unknown. A gender whose
-    max is below 1 is left alone so the normal unavailable path still runs."""
+def rules_is_nightclub(venue):
+    from config import rules
+    return rules.is_nightclub(venue)
+
+
+def _party_sum(parts):
+    return {"female_count": sum(int(p.get("female_count") or 0) for p in parts),
+            "male_count": sum(int(p.get("male_count") or 0) for p in parts)}
+
+
+def _split_party(party, capacity, max_parts=8):
+    """Chunks of the party that each fit the list's per-gender max (TAO: 10 women /
+    10 men per submission). One chunk when capacity is unknown, nothing needs
+    splitting, or a gender that is needed has no room at all (the normal
+    unavailable path handles that)."""
+    female, male = int(party.get("female_count") or 0), int(party.get("male_count") or 0)
+    whole = [{"female_count": female, "male_count": male}]
     if not isinstance(capacity, dict):
-        return party, None
-    clamped, changed = dict(party), False
-    for gender, key in (("female", "female_count"), ("male", "male_count")):
-        try:
-            limit = int(capacity.get(gender) or 0)
-        except (TypeError, ValueError):
-            continue
-        if limit >= 1 and int(party.get(key) or 0) > limit:
-            clamped[key] = limit
-            changed = True
-    return (clamped, dict(party)) if changed else (party, None)
+        return whole
+    try:
+        cap_f, cap_m = int(capacity.get("female") or 0), int(capacity.get("male") or 0)
+    except (TypeError, ValueError):
+        return whole
+    if (female and cap_f < 1) or (male and cap_m < 1) or (female <= cap_f and male <= cap_m):
+        return whole
+    chunks = []
+    while (female > 0 or male > 0) and len(chunks) < max_parts:
+        f, m = min(female, cap_f) if female else 0, min(male, cap_m) if male else 0
+        chunks.append({"female_count": f, "male_count": m})
+        female, male = female - f, male - m
+    if female > 0 or male > 0:
+        return whole  # would need more submissions than we allow: leave to the normal path
+    return chunks
 
 
 class Worker:
@@ -930,6 +947,7 @@ class Worker:
                     continue
             if item:
                 out.append(item)
+        self._complete_remainders(job, request, rehearse, token, out)
         if not (add or (job.get("metadata") or {}).get("skip_marquee")
                 or self._ref_skips_marquee(job.get("ref"))):
             self._add_marquee_dayclub(job["ref"], nights, request, rehearse, token, out)
@@ -1195,11 +1213,101 @@ class Worker:
 
     def _night_party(self, request, night):
         """Women/men for this night (request-level default unless notes/plan override)."""
+        override = (getattr(self, "_party_override", None) or {}).get(night)
+        if override:
+            return {"male_count": int(override["male_count"]), "female_count": int(override["female_count"])}
         import request_plan
         female, male = request_plan.party_for_night(
             getattr(self, "_job_raw", None) or {}, night,
             request["female_count"], request["male_count"])
         return {"male_count": int(male), "female_count": int(female)}
+
+    def _complete_remainders(self, job, request, rehearse, token, out):
+        """A list that caps each submission may leave part of the party unbooked
+        (its own extra submission was not taken). Place it: same list first
+        (unless it just refused), then any other open nightclub list as its own
+        booking tied to the first (split_of). Never a hold email; never drops guests."""
+        if rehearse:
+            return
+        from config import rules
+        from rules_engine import fallback_venues_for
+        ref = job["ref"]
+        index = 0
+        while index < len(out):
+            item = out[index]
+            index += 1
+            rec = item.get("record") or {}
+            rem = rec.get("remainder")
+            if not rem or not rec.get("verified"):
+                continue
+            venue, night = rec["venue"], rec["date"]
+            night_date = date.fromisoformat(night)
+            key = night_key(ref, venue, night)
+            meta = item.setdefault("meta", {})
+            prefix, suffix = f"{ref}|", f"|{night}"
+            placed = next((e for k, e in (self.ledger._load() or {}).items()
+                           if k.startswith(prefix) and k.endswith(suffix)
+                           and ((e or {}).get("record") or {}).get("split_of") == venue
+                           and ((e or {}).get("record") or {}).get("verified")), None)
+            if placed:
+                if not any((i.get("record") or {}).get("order_id") == placed["record"].get("order_id") for i in out):
+                    out.append({"record": placed["record"], "meta": placed.get("meta") or {}})
+                rec.pop("remainder", None)
+                continue
+            if not rec.get("remainder_same_list_failed"):
+                try:
+                    listing = self.tao.listing(venue, night_date)
+                except Exception:  # noqa: BLE001 - unreadable now; try another list below
+                    listing = None
+                if (listing and listing.get("listing_type") == "Passes" and not listing.get("access_code_required")
+                        and listing.get("price", 0) == 0):
+                    for chunk in _split_party(rem, listing.get("capacity")):
+                        n = len(rec.get("splits") or []) + 1
+                        self._extra_submission(ref, venue, night, listing, request, chunk, token, key, n, n, rec, meta)
+                        if rec.get("remainder_same_list_failed") or not rec.get("remainder"):
+                            break
+                if not rec.get("remainder"):
+                    continue
+                rem = rec["remainder"]
+            booked_venues = {(i.get("record") or {}).get("venue") for i in out
+                             if (i.get("record") or {}).get("date") == night}
+            prev = self._previous_nightclub(night, out)
+            alts = [v for v in fallback_venues_for(night_date, prev, skip=booked_venues | {venue}, today=self._today())
+                    if rules.is_nightclub(v)]
+            self._party_override = {**(getattr(self, "_party_override", None) or {}), night: rem}
+            try:
+                for alt in alts:
+                    alt_key = night_key(ref, alt, night)
+                    alt_entry = self.ledger.get(alt_key) or {}
+                    if alt_entry.get("state") == "submitting":
+                        raise Stop("uncertain", f"{alt} {night}: a submit started earlier with no confirmed result; "
+                                   "check TAO before any resubmit")
+                    try:
+                        got = self._book_tao(ref, alt, night, request, rehearse, token, partial=False)
+                    except Stop as stop:
+                        if stop.action != "uncertain" and stop.extra.get("kind") in (
+                                "unposted", "unavailable", "access_code", "form_error"):
+                            continue
+                        raise
+                    got["record"]["split_of"] = venue
+                    got.setdefault("meta", {})["split_of"] = venue
+                    self._checkpoint(ref, token, alt_key, {"state": "booked", "record": got["record"],
+                                                           "meta": got["meta"]})
+                    rec.pop("remainder", None)
+                    self._checkpoint(ref, token, key, {"state": "booked", "record": rec, "meta": meta})
+                    out.append(got)
+                    break
+                else:
+                    raise Stop("retry", f"{venue} {night}: booked {rec.get('party')}; the rest of the party {rem} "
+                               "is not placed on any open list yet; will retry, no hold, DO NOT rebook the booked part",
+                               kind="form_error")
+            finally:
+                self._party_override.pop(night, None)
+        for item in out:
+            rec = item.get("record") or {}
+            if not rec.get("remainder"):
+                rec.pop("remainder", None)
+                rec.pop("remainder_same_list_failed", None)
 
     def _worker_dir(self):
         """AMY_WORKER_DIR (ledger + exemptions + skip_marquee_refs)."""
@@ -1277,19 +1385,79 @@ class Worker:
         if listing.get("listing_type") != "Passes" or listing.get("price", 0) != 0:
             raise Stop("manual", f"{venue} {night}: listing is not a free guest-list pass", kind="unavailable")
         party = self._night_party(request, night)
-        # An OPEN list that caps each gender (TAO guest lists top out at 10 women /
-        # 10 men) is not a closed list. Book the most it allows and tell the guest
-        # (Tom, Dec 3 2026: never hold when a list is open).
-        party, capped_from = _clamp_party_to_capacity(party, listing.get("capacity"))
+        chunks = _split_party(party, listing.get("capacity")) if rules_is_nightclub(venue) else [party]
+        total_parts = len(chunks)
+        first = self._submit_tao_once(ref, venue, night, listing, request, chunks[0], rehearse, token, key,
+                                      key, total_parts)
+        if rehearse:
+            return first
+        record, meta = first["record"], first["meta"]
+        if total_parts > 1:
+            record["party"] = dict(chunks[0])
+            record["order_ids"] = [record["order_id"]]
+            record["splits"] = [{"order_id": record["order_id"], "party": dict(chunks[0])}]
+            record["remainder"] = _party_sum(chunks[1:])
+            self._checkpoint(ref, token, key, {"state": "booked", "record": record, "meta": meta})
+        # Tom, Dec 3 2026: the list caps each submission (TAO: 10 women / 10 men), so
+        # make as many submissions on this list as the full party needs.
+        for n, chunk in enumerate(chunks[1:], start=2):
+            self._extra_submission(ref, venue, night, listing, request, chunk, token, key, n, total_parts,
+                                   record, meta)
+            if record.get("remainder_same_list_failed"):
+                break
+        return {"record": record, "meta": meta}
+
+    def _extra_submission(self, ref, venue, night, listing, request, chunk, token, key, n, total_parts, record, meta):
+        """One more submission on the same list. Own ledger key, so an unconfirmed
+        click is never resubmitted. A closed/form-error stop leaves the rest as
+        record['remainder'] for another list; anything else stops the job."""
+        split_key = f"{key}#split{n}"
+        prior = self.ledger.get(split_key) or {}
+        done = prior.get("record") or {}
+        if done.get("verified") and done.get("order_id"):
+            part = {"record": done, "meta": prior.get("meta") or {}}
+        else:
+            if prior.get("state") == "submitting":
+                raise Stop("uncertain", f"{venue} {night}: split submission {n} started earlier with no confirmed "
+                           "result; check the TAO dashboard before any resubmit")
+            try:
+                part = self._submit_tao_once(ref, venue, night, listing, request, chunk, False, token, split_key,
+                                             key, total_parts, part_no=n)
+            except Stop as stop:
+                if stop.extra.get("kind") in ("unavailable", "access_code", "form_error") and stop.action != "uncertain":
+                    record["remainder_same_list_failed"] = True
+                    self._checkpoint(ref, token, key, {"state": "booked", "record": record, "meta": meta})
+                    log.warning("%s %s: split submission %d not taken (%s); remainder %s goes to another list",
+                                venue, night, n, stop.reason, record.get("remainder"))
+                    return
+                raise
+        got = part["record"]
+        record["order_ids"].append(got["order_id"])
+        record["splits"].append({"order_id": got["order_id"], "party": dict(chunk)})
+        record["party"] = _party_sum([record["party"], chunk])
+        rest = _party_sum([record["remainder"], {"female_count": -chunk["female_count"],
+                                                 "male_count": -chunk["male_count"]}])
+        if rest["female_count"] <= 0 and rest["male_count"] <= 0:
+            record.pop("remainder", None)
+        else:
+            record["remainder"] = rest
+        self._checkpoint(ref, token, key, {"state": "booked", "record": record, "meta": meta})
+
+    def _submit_tao_once(self, ref, venue, night, listing, request, party, rehearse, token, ledger_key, key,
+                         total_parts=1, part_no=1):
+        import tao_portal
         guest = {**request, "female_count": party["female_count"], "male_count": party["male_count"]}
         shot = self._shot_path(ref, venue, night, "rehearsal" if rehearse else "confirmation")
+        if part_no > 1:
+            shot = shot.replace(".png", f"-split{part_no}.png")
 
         submitted = {"started": False}
 
         def before_submit():
             if not rehearse:
                 submitted["started"] = True
-                self._checkpoint(ref, token, key, {"state": "submitting"})
+                self._checkpoint(ref, token, ledger_key, {"state": "submitting"}) if part_no == 1 else \
+                    self.ledger.put(ledger_key, {"state": "submitting"})
 
         try:
             result = self.tao.submit(listing, guest, rehearse=rehearse, screenshot_path=shot, before_submit=before_submit)
@@ -1309,7 +1477,7 @@ class Worker:
             if submitted["started"]:
                 # Click never registered (disabled button, no POST/navigation).
                 # Not a real submit; clear the flag so a later pass can retry.
-                self._clear_unsubmitted(ref, token, key)
+                self._clear_unsubmitted(ref, token, ledger_key) if part_no == 1 else self.ledger.pop(ledger_key)
             reason = result.get("reason", "could not be verified")
             low = reason.lower()
             kind = "access_code" if "access code" in low else None
@@ -1326,14 +1494,15 @@ class Worker:
                            kind="form_error")
             raise Stop("manual", f"{venue} {night}: not submitted — {reason}", **({"kind": kind} if kind else {}))
         record = {"verified": True, "venue": venue, "date": night, "order_id": result["confirmation_id"], "party": party}
-        if capped_from:
-            record["capped_from"] = capped_from
         if result.get("no_order_id"):
             record["no_order_id"] = True
         meta = {"event": result.get("event") or listing.get("event"), "event_time": listing.get("event_time"),
                 "confirmation_url": result.get("confirmation_url"), "screenshot": result.get("screenshot"),
                 "screenshot_sha256": _sha256(result.get("screenshot"))}
-        self._checkpoint(ref, token, key, {"state": "booked", "record": record, "meta": meta})
+        if part_no == 1:
+            self._checkpoint(ref, token, ledger_key, {"state": "booked", "record": record, "meta": meta})
+        else:
+            self.ledger.put(ledger_key, {"state": "booked", "record": record, "meta": meta})
         return {"record": record, "meta": meta}
 
     def _book_urvenue(self, ref, venue, night, request, rehearse, token):
@@ -1453,7 +1622,7 @@ class Worker:
             return (("guest", worker_emails.guest_email(request, rows, update=update, pending=pending)),
                     ("team", worker_emails.team_email(ref, raw, request, rows, update=update, pending=pending)))
 
-        order_ids = sorted({str(r["order_id"]) for r in rows if r.get("order_id")})
+        order_ids = sorted({str(i) for r in rows for i in (r.get("order_ids") or [r.get("order_id")]) if i})
         entry = self.ledger.get(f"{ref}|emails") or {}
         saved = dict(((job.get("metadata") or {}).get("progress") or {}).get("emails") or {})
         saved.update(entry.get("receipts") or {})
