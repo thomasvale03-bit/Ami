@@ -139,9 +139,8 @@ class Store:
             self.revive_stranded_unposted(db, now)
             rows = db.execute("""SELECT * FROM queue_jobs WHERE state IN ('queued','retry') AND due<=?
                 ORDER BY COALESCE(json_extract(raw,'$.start_date'),'9999-12-31'),created,ref""", (now,)).fetchall()
-            from queue_service import source_policy, PHOENIX
-            from datetime import datetime
-            today = datetime.fromtimestamp(now, PHOENIX).date()
+            from queue_service import source_policy, booking_today
+            today = booking_today(now)
             refs = []
             for row in rows:
                 if len(refs) >= limit:

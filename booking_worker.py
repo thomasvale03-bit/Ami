@@ -572,7 +572,7 @@ class Worker:
         code, body = self.api.jobs("queued", 100)
         if code != 200:
             return {"status": "error", "reason": f"queue read HTTP {code}"}
-        today = datetime.fromtimestamp(self.now(), PHOENIX).date()
+        today = queue_service.booking_today(self.now())
         jobs = sorted(body.get("jobs") or [], key=lambda j: ((j.get("raw") or {}).get("start_date") or "9999", j.get("created") or 0))
         for job in jobs:
             raw = job.get("raw") or {}
@@ -707,7 +707,7 @@ class Worker:
 
     def _process(self, job, ref, token, raw):
         import queue_service
-        today = datetime.fromtimestamp(self.now(), PHOENIX).date()
+        today = queue_service.booking_today(self.now())
         reason = queue_service.source_policy(ref, raw, today)
         if reason:
             raise Stop("manual", reason)
@@ -1162,7 +1162,8 @@ class Worker:
                    hold_kind="access_code" if stop.extra.get("kind") == "access_code" else "closed")
 
     def _today(self):
-        return datetime.fromtimestamp(self.now(), PHOENIX).date()
+        import queue_service
+        return queue_service.booking_today(self.now())
 
     def _unposted_means_closed(self, venue, night_date):
         """A requested TAO nightclub whose list is missing counts as CLOSED

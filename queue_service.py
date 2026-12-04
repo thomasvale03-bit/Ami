@@ -3,7 +3,7 @@
 No browser launch, challenge clicks, email sends or booking retries happen here.
 Import is side-effect free. Queue ownership is feature-gated and off by default.
 """
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import hmac
 import os
 from pathlib import Path
@@ -14,7 +14,27 @@ from zoneinfo import ZoneInfo
 from worker_store import Conflict, Store
 
 PHOENIX = ZoneInfo('America/Phoenix')
+PACIFIC = ZoneInfo('America/Los_Angeles')
+# A night for date D stays current until 01:00 on D+1 Pacific (Tom, Dec 4 2026).
+NIGHT_END_HOUR = 1
 HELD_REFS = frozenset({'1a1b3491f8da2fff', '1a1b3778ba3bf808'})
+
+
+def booking_today(now=None):
+    """Calendar date of the night that is still current.
+
+    A sign-up for date D that is evaluated before 1:00 AM on D+1 in
+    America/Los_Angeles is still current and must be queued normally.
+    At or after 1 AM Pacific, D is past and must never be moved to tonight.
+    Phoenix (MST, UTC-7 year-round) is an hour ahead of Pacific in winter, so
+    a 11:00 PM PT sign-up is already the next calendar date in Phoenix.
+    """
+    if now is None:
+        now = time.time()
+    local = datetime.fromtimestamp(float(now), PACIFIC)
+    if local.hour < NIGHT_END_HOUR:
+        return local.date() - timedelta(days=1)
+    return local.date()
 
 
 def enabled():
@@ -122,7 +142,7 @@ def enqueue(ref, raw):
     if not isinstance(raw, dict) or not ref:
         raise ValueError('ref and raw payload required')
     now = time.time()
-    reason = source_policy(ref, raw, datetime.fromtimestamp(now, PHOENIX).date())
+    reason = source_policy(ref, raw, booking_today(now))
     import job_tracker
     legacy = job_tracker.snapshot_strict().get(ref)
     if legacy and not legacy.get('queue_owned'):
