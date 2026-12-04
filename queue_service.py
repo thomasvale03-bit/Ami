@@ -237,9 +237,23 @@ def validate_completion(raw, metadata, require_team_receipt=True):
         actual = set()
         fallbacks = []
         drais = any(rules.is_drais(v) for v in venues)
+        # A list that caps each submission can leave part of the party for a second
+        # open list (record.split_of = the first venue). The two records' parties
+        # must add up to the source party for that night (Tom, Dec 3 2026).
+        split_primary = {(rules.normalize_venue_name(r['split_of']), r.get('date'))
+                         for r in records if isinstance(r, dict) and r.get('split_of') and r.get('date')}
+        split_sums = {}
         for record in records:
             if not isinstance(record, dict):
                 raise Conflict('Invalid booking record')
+            if record.get('split_of'):
+                if record.get('verified') is not True or not record.get('order_id'):
+                    raise Conflict('Split receipt must be verified with an order ID')
+                part = record.get('party') or {}
+                total = split_sums.setdefault(record.get('date'), {'male_count': 0, 'female_count': 0})
+                for k in total:
+                    total[k] += int(part.get(k) or 0)
+                continue
             venue, night = rules.normalize_venue_name(record['venue']), record['date']
             if record.get('verified') is not True:
                 raise Conflict('Receipt must match exact source date/venue')
@@ -252,7 +266,11 @@ def validate_completion(raw, metadata, require_team_receipt=True):
             import request_plan
             female, male = request_plan.party_for_night(raw, night)
             expected_party = {'male_count': int(male), 'female_count': int(female)}
-            if party != expected_party:
+            if (venue, night) in split_primary:
+                total = split_sums.setdefault(night, {'male_count': 0, 'female_count': 0})
+                for k in total:
+                    total[k] += int((party or {}).get(k) or 0)
+            elif party != expected_party:
                 raise Conflict('Receipt party counts must match the source')
             if record.get('closed') or record.get('access_code_required'):
                 raise Conflict('Closed/access-code lists cannot be marked booked')
@@ -292,6 +310,10 @@ def validate_completion(raw, metadata, require_team_receipt=True):
                 fallbacks.append((venue, night, record))
             elif not mdc_extra:
                 actual.add((venue, night))
+        for night, total in split_sums.items():
+            female, male = request_plan.party_for_night(raw, night)
+            if total != {'male_count': int(male), 'female_count': int(female)}:
+                raise Conflict('Split receipts party counts must add up to the source')
         venue_changes = []
         for venue, night, record in fallbacks:
             open_pairs = sorted(p for p in expected - actual if p[1] == night)
