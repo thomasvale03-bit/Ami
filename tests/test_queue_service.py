@@ -1,5 +1,5 @@
 """Offline queue-only API tests: no browser, email, network or guest actions."""
-from datetime import datetime
+from datetime import date, datetime
 import socket
 from unittest.mock import Mock
 
@@ -631,3 +631,79 @@ def test_completion_still_requires_emails_without_deferred_flag(raw):
         dict(verified=True, venue='OMNIA Nightclub', date='2026-12-06', order_id='OMNIA-1',
              party={'male_count': 1, 'female_count': 2})]}}
     assert update(s, token, 'complete', missing)[0] == 409
+
+
+def pt(y, mo, d, h, mi=0, s=0):
+    """Unix timestamp for a wall-clock time in America/Los_Angeles."""
+    return datetime(y, mo, d, h, mi, s, tzinfo=q.PACIFIC).timestamp()
+
+
+def test_booking_today_night_runs_until_1am_pacific():
+    # 10:52 PM and 11:01 PM PT Dec 3 (Orlando Cordero): still the Dec 3 night,
+    # even though 11:01 PM PT is already 12:01 AM Dec 4 in Phoenix.
+    assert q.booking_today(pt(2026, 12, 3, 22, 52)) == date(2026, 12, 3)
+    assert q.booking_today(pt(2026, 12, 3, 23, 1)) == date(2026, 12, 3)
+    assert q.booking_today(pt(2026, 12, 4, 0, 0)) == date(2026, 12, 3)
+    assert q.booking_today(pt(2026, 12, 4, 0, 59, 59)) == date(2026, 12, 3)
+    assert q.booking_today(pt(2026, 12, 4, 1, 0)) == date(2026, 12, 4)
+    assert q.booking_today(pt(2026, 12, 4, 13, 0)) == date(2026, 12, 4)
+    # PDT (summer): the 1 AM cutoff follows America/Los_Angeles, not a fixed offset.
+    assert q.booking_today(pt(2026, 7, 4, 0, 30)) == date(2026, 7, 3)
+    assert q.booking_today(pt(2026, 7, 4, 1, 0)) == date(2026, 7, 4)
+
+
+def test_source_policy_same_night_is_current_until_1am_pacific(raw):
+    raw.update(start_date='2026-12-03', end_date='2026-12-03')
+    assert q.source_policy('1a23fd3a2fa9df10', raw, q.booking_today(pt(2026, 12, 3, 23, 1))) == ''
+    assert q.source_policy('1a23fdbf00d0f17b', raw, q.booking_today(pt(2026, 12, 4, 0, 30))) == ''
+
+
+def test_source_policy_past_after_1am_pacific_never_moved_to_tonight(raw):
+    raw.update(start_date='2026-12-03', end_date='2026-12-03')
+    reason = 'Past or invalid source date; never move to tonight'
+    assert q.source_policy('1a23fd3a2fa9df10', raw, q.booking_today(pt(2026, 12, 4, 1, 0))) == reason
+    # A genuinely earlier night stays past even before 1 AM.
+    raw.update(start_date='2026-12-02', end_date='2026-12-02')
+    assert q.source_policy('old', raw, q.booking_today(pt(2026, 12, 4, 0, 30))) == reason
+
+
+def test_enqueue_keeps_same_night_job_before_1am_pacific(raw, monkeypatch):
+    raw.update(start_date='2026-12-03', end_date='2026-12-03')
+    now = pt(2026, 12, 3, 23, 1)  # 11:01 PM PT == 12:01 AM Phoenix Dec 4
+    monkeypatch.setattr(q.time, 'time', lambda: now)
+    row = q.enqueue('1a23fd3a2fa9df10', raw)
+    assert row['state'] == 'queued'
+    assert row['reason'] in ('', None)
+
+
+def test_enqueue_marks_past_after_1am_pacific(raw, monkeypatch):
+    raw.update(start_date='2026-12-03', end_date='2026-12-03')
+    monkeypatch.setattr(q.time, 'time', lambda: pt(2026, 12, 4, 1, 0))
+    row = q.enqueue('1a23fd3a2fa9df10', raw)
+    assert row['state'] == 'manual'
+    assert row['reason'] == 'Past or invalid source date; never move to tonight'
+
+
+def test_claim_keeps_same_night_job_in_phoenix_next_day_window(raw):
+    # Claim at 12:01 AM Phoenix / 11:01 PM PT Dec 3, inside the :00-:09 window.
+    # Old Phoenix calendar-date cutoff would have parked this as past-dated.
+    raw.update(start_date='2026-12-03', end_date='2026-12-03')
+    now = pt(2026, 12, 3, 23, 1)
+    s = q.store()
+    s.enqueue('orlando', raw, now)
+    code, body = api(s, '/queue/claim', {'limit': 1}, now=now)
+    assert code == 200
+    assert [j['ref'] for j in body['jobs']] == ['orlando']
+    assert s.get('orlando')['state'] == 'assigned'
+
+
+def test_claim_marks_past_dated_after_1am_pacific(raw):
+    raw.update(start_date='2026-12-03', end_date='2026-12-03')
+    now = pt(2026, 12, 4, 1, 2)  # 1:02 AM PT == 2:02 AM Phoenix, still in :00-:09
+    s = q.store()
+    s.enqueue('orlando', raw, now)
+    code, body = api(s, '/queue/claim', {'limit': 1}, now=now)
+    assert code == 200
+    assert body['jobs'] == []
+    assert s.get('orlando')['state'] == 'manual'
+    assert s.get('orlando')['reason'] == 'Past or invalid source date; never move to tonight'

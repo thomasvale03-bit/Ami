@@ -1,7 +1,7 @@
 """Offline tests for the Railway booking worker. No browser, network or email:
 the queue API runs in-process against a temp SQLite store, TAO/Speakeasy and
 /send-branded are fakes."""
-from datetime import datetime
+from datetime import date, datetime
 import socket
 from unittest.mock import Mock
 
@@ -147,6 +147,14 @@ def test_past_dated_jobs_do_not_consume_the_claim_and_soonest_first(tmp_path, mo
     assert [j['ref'] for j in body['jobs']] == ['soon']
     assert s.get('old')['state'] == 'manual'
     assert s.get('later')['state'] == 'queued'
+
+
+def test_worker_today_follows_1am_pacific_night_cutoff(tmp_path):
+    s, api, worker = make(tmp_path)
+    worker.now = lambda: datetime(2026, 12, 4, 0, 30, tzinfo=q.PACIFIC).timestamp()
+    assert worker._today() == date(2026, 12, 3)
+    worker.now = lambda: datetime(2026, 12, 4, 1, 0, tzinfo=q.PACIFIC).timestamp()
+    assert worker._today() == date(2026, 12, 4)
 
 
 def test_crash_after_click_is_uncertain_never_resubmitted(tmp_path):
