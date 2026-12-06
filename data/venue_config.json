@@ -1,0 +1,25 @@
+{
+  "_doc": "Central venue config (Tom's Dec 5 2026 spec sec 10). Static per-venue facts; per-night terms (cutoffs, free-before, no_list/closed) stay in the weekly *-night-rules.json files and are merged in by config/venues.py night(). Keys are canonical names from config/rules.py.",
+  "defaults": {"city": "Las Vegas", "tz": "America/Los_Angeles", "provider": "tao", "max_per_submission": {"female": 10, "male": 10}, "deadline": "list cutoff on the TAO listing"},
+  "venues": {
+    "OMNIA Nightclub": {"aliases": ["omnia"], "alternatives": ["TAO Nightclub", "Hakkasan Nightclub", "Marquee Nightclub"]},
+    "Hakkasan Nightclub": {"aliases": ["hakkasan"], "alternatives": ["Marquee Nightclub", "TAO Nightclub", "OMNIA Nightclub"]},
+    "Marquee Nightclub": {"aliases": ["marquee"], "alternatives": ["Hakkasan Nightclub", "TAO Nightclub", "OMNIA Nightclub"]},
+    "TAO Nightclub": {"aliases": ["tao"], "alternatives": ["OMNIA Nightclub", "Hakkasan Nightclub", "Marquee Nightclub"]},
+    "JEWEL Nightclub": {"aliases": ["jewel"], "notes": "No automatic booking after 2026-11-21"},
+    "LAVO Party Brunch": {"aliases": ["lavo", "lavo brunch"], "notes": "Big guy groups: patio after check-in, table to go further"},
+    "TAO Beach Dayclub": {}, "Marquee Dayclub": {}, "OMNIA Dayclub": {}, "Liquid Pool Lounge": {}, "Palm Tree Beach Club": {},
+    "LIV Nightclub": {"provider": "urvenue", "alternatives": ["OMNIA Nightclub", "TAO Nightclub"], "notes": "Adds via the worker browser only"},
+    "LIV Beach": {"provider": "urvenue"},
+    "XS Nightclub": {"provider": "urvenue", "closed_days": ["Sunday"], "alternatives": ["OMNIA Nightclub", "TAO Nightclub"], "notes": "Line format 'Name email 1M 1F', no phone; adds via the worker browser only"},
+    "Encore Beach Club": {"provider": "urvenue"}, "Encore Beach Club At Night": {"provider": "urvenue"},
+    "ZOUK Nightclub": {"provider": "door_email", "alternatives": ["OMNIA Nightclub"]},
+    "Ghostbar": {"provider": "door_email", "alternatives": ["OMNIA Nightclub"]},
+    "Drai's": {"provider": "speakeasy", "notes": "Drai's After Hours list text in the confirmation; paused for TAO"},
+    "Almost Famous": {"city": "Scottsdale", "tz": "America/Phoenix", "provider": "scottsdale_door_list", "operating_days": ["Friday"], "deadline": "free entry before 12 AM; doors 10:15 PM", "alternatives": []},
+    "Riot House": {"city": "Scottsdale", "tz": "America/Phoenix", "provider": "scottsdale_door_list", "alternatives": []},
+    "Cake Nightclub": {"city": "Scottsdale", "tz": "America/Phoenix", "provider": "scottsdale_door_list", "alternatives": []},
+    "El Hefe": {"city": "Scottsdale", "tz": "America/Phoenix", "provider": "scottsdale_door_list", "alternatives": []},
+    "Maya Dayclub": {"city": "Scottsdale", "tz": "America/Phoenix", "provider": "scottsdale_door_list", "alternatives": []}
+  }
+}

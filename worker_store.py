@@ -62,6 +62,8 @@ CLAIM_RECOVERY_BACKOFF = (300, 900, 2700)
 # send cap): retry the confirmation only, with backoff, then escalate.
 CONFIRM_RETRY_BACKOFF = (600, 1800, 3600, 7200, 14400, 28800)
 RETRY_IN_MIN, RETRY_IN_MAX = 60, 3600
+AWAITING_CUSTOMER_RECHECK = 6 * 3600
+CORRECTABLE_FIELDS = ('name', 'first_name', 'last_name', 'email', 'billing_zip', 'phone')
 # Open states that the archive sweep may expire once the night is over.
 ARCHIVABLE_STATES = ('manual', 'retry', 'queued', 'submission_uncertain', 'needs_review')
 TERMINAL_STATES = ('done', 'closed', 'expired')
@@ -112,6 +114,8 @@ def expiry_outcome(raw, meta):
         return 'booked' if wanted and wanted <= booked_nights else 'partially_booked'
     if unresolved_submits((meta or {}).get('progress')):
         return 'uncertain'
+    if ((meta or {}).get('progress') or {}).get('correction'):
+        return 'no_guest_reply'
     start = (raw or {}).get('start_date')
     sub = _submitted_ts(raw)
     if start and sub is not None:
@@ -583,6 +587,43 @@ class Store:
                 (reason, json.dumps(meta), now, ref))
         return self.get(ref)
 
+    def owner_correct(self, ref, approval, now, fields):
+        """Owner-approved: apply the guest's corrected details (reply to the
+        correction email) to an UNBOOKED job and queue it now. Only the
+        listed contact fields change; the original values are kept in
+        metadata for audit. Never books or emails by itself."""
+        approval = str(approval or '').strip()
+        if not approval:
+            raise Conflict('owner approval (message id) required')
+        if not isinstance(fields, dict) or not fields:
+            raise Conflict('fields object required')
+        bad = [k for k in fields if k not in CORRECTABLE_FIELDS]
+        if bad:
+            raise Conflict('only ' + ', '.join(CORRECTABLE_FIELDS) + ' can be corrected')
+        with self.connect() as db:
+            row = db.execute('SELECT * FROM queue_jobs WHERE ref=?', (ref,)).fetchone()
+            if row is None:
+                raise Conflict('Unknown job')
+            if row['state'] not in ('retry', 'manual', 'queued', 'expired'):
+                raise Conflict('Only a retry, manual, queued or expired job can be corrected')
+            meta = json.loads(row['metadata'] or '{}')
+            progress = meta.get('progress') or {}
+            if unresolved_submits(progress) or has_submission_record(progress, meta):
+                raise Conflict('Job has submission progress; manual review required')
+            raw = json.loads(row['raw'])
+            old = {k: raw.get(k) for k in fields}
+            for k, v in fields.items():
+                raw[k] = str(v or '').strip()
+            if ('first_name' in fields or 'last_name' in fields) and 'name' not in fields:
+                raw['name'] = ' '.join(x for x in (raw.get('first_name'), raw.get('last_name')) if x)
+            meta.setdefault('owner_correct', []).append({'approval': approval[:200], 'at': now, 'old': old,
+                                                         'previous_state': row['state']})
+            db.execute("""UPDATE queue_jobs SET raw=?,state='queued',reason=?,metadata=?,updated=?,due=?,attempts=0,
+                          claim_token=NULL,lease_until=NULL WHERE ref=?""",
+                       (json.dumps(raw), 'Guest details corrected (owner ' + approval[:200] + '); queued',
+                        json.dumps(meta), now, now, ref))
+        return self.get(ref)
+
     def all_jobs(self, states=None):
         """Every job (optionally only these states), oldest first. No claim tokens."""
         with self.connect() as db:
@@ -736,9 +777,13 @@ class Store:
                 # (hourly) until it opens; the source date policy still moves
                 # it to manual once the night has passed. Other pre-submit
                 # failures keep the 3-claim limit.
-                waiting = metadata.get('kind') == 'unposted'
+                waiting = metadata.get('kind') in ('unposted', 'awaiting_customer')
                 state = 'retry' if (waiting or row['attempts'] < 3) else 'manual'
                 due = (int(now // 3600) + 1) * 3600
+                if metadata.get('kind') == 'awaiting_customer':
+                    # Correction email sent; re-check a few times a day until
+                    # the owner records the guest's reply (owner-correct).
+                    due = now + AWAITING_CUSTOMER_RECHECK
                 try:
                     retry_in = int(metadata.get('retry_in') or 0)
                 except (TypeError, ValueError):
@@ -747,7 +792,7 @@ class Store:
                     # Worker backoff for a recoverable failure (browser crash,
                     # network, form error): sooner than the next hour.
                     due = now + max(RETRY_IN_MIN, min(retry_in, RETRY_IN_MAX))
-                saved['last_retry'] = {'reason': reason, 'at': now}
+                saved['last_retry'] = {'reason': reason, 'at': now, 'kind': metadata.get('kind')}
             elif action == 'confirm_retry':
                 # Booking verified, confirmation not delivered (HTTP 429 cap,
                 # mail API error). Retry the CONFIRMATION only: the worker
