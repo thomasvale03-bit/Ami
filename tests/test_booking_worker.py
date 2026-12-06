@@ -145,7 +145,10 @@ def test_past_dated_jobs_do_not_consume_the_claim_and_soonest_first(tmp_path, mo
     code, body = q.handle('POST', '/queue/claim', {'Authorization': 'Bearer ' + TOKEN}, {'limit': 1}, s=s, now=hourly)
     assert code == 200
     assert [j['ref'] for j in body['jobs']] == ['soon']
-    assert s.get('old')['state'] == 'manual'
+    # Dec 5 2026: a past night is archived (expired), not parked as manual.
+    assert s.get('old')['state'] == 'expired'
+    # Signed up (Nov 10) after the Nov 7 night was over: stale source date.
+    assert s.get('old')['metadata']['expired']['outcome'] == 'signed_up_after_event'
     assert s.get('later')['state'] == 'queued'
 
 
@@ -181,9 +184,13 @@ def test_booked_night_is_reused_after_email_failure_no_rebook(tmp_path):
     s.enqueue('a', raw(), NOW)
     api.send_responses = [(502, {'result': 'send failed'})]
     result = worker.run_once()
-    assert result['status'] == 'manual' and 'DO NOT rebook' in result['reason']
+    # Dec 5 2026: booked but not confirmed -> confirmation-only retry, not manual.
+    assert result['status'] == 'confirm_retry' and 'DO NOT rebook' in result['reason']
     row = s.get('a')
+    assert row['state'] == 'retry'
+    assert row['metadata']['confirmation_retry']['count'] == 1
     assert row['metadata']['progress']['bookings']['Marquee Nightclub|2026-11-25']['order_id'] == 'ORDER-1'
+    assert not row['metadata']['progress'].get('submitting')  # flag cleared once booked
     assert len(worker.tao.submits) == 1
 
 
@@ -350,8 +357,10 @@ def test_exceptions_endpoint_lists_review_work(tmp_path):
     worker.run_once()
     code, body = q.handle('GET', '/queue/exceptions', {'Authorization': 'Bearer ' + TOKEN}, None, s=s, now=NOW)
     assert code == 200
-    assert {j['ref'] for j in body['jobs']} == {'a', 'held'}
-    assert body['by_state'] == {'manual': 2}
+    # The past-dated job is archived (expired) and drops off the review list.
+    assert {j['ref'] for j in body['jobs']} == {'a'}
+    assert body['by_state'] == {'manual': 1}
+    assert s.get('held')['state'] == 'expired'
     assert 'claim_token' not in str(body)
     assert q.handle('GET', '/queue/exceptions', {}, None, s=s)[0] == 401
 
@@ -619,11 +628,11 @@ def test_cdp_retry_goes_manual_if_browser_stays_down(tmp_path, monkeypatch):
     s, api, worker = make(tmp_path, tao=Down())
     s.enqueue('a', raw(), NOW)
     result = worker.run_once()
-    # One in-process retry, then leave the job queued for the next pickup
-    # rather than parking it as manual (the browser may be back by then).
+    # Up to 3 tries in process (2 restarts with backoff), then leave the job
+    # queued for a backoff retry rather than parking it as manual.
     assert result['status'] == 'retry', result
-    assert restarts == [1]
-    assert 'left queued for the next pickup' in result['reason']
+    assert restarts == [1, 1]
+    assert 'auto-retry after 3 tries' in result['reason']
     assert s.get('a')['state'] == 'retry'
 
 
@@ -674,8 +683,8 @@ def test_timeout_before_submit_leaves_queued_if_retry_fails(tmp_path, monkeypatc
     s.enqueue('a', raw(), NOW)
     result = worker.run_once()
     assert result['status'] == 'retry', result
-    assert restarts == [1]
-    assert 'left queued for the next pickup' in result['reason']
+    assert restarts == [1, 1]
+    assert 'auto-retry after 3 tries' in result['reason']
     assert s.get('a')['state'] == 'retry'
 
 
@@ -691,7 +700,7 @@ def test_navigation_error_before_submit_is_retryable(tmp_path, monkeypatch):
     s.enqueue('a', raw(), NOW)
     result = worker.run_once()
     assert result['status'] == 'retry', result
-    assert restarts == [1]
+    assert restarts == [1, 1]
     assert s.get('a')['state'] == 'retry'
 
 

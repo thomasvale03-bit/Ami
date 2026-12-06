@@ -117,13 +117,17 @@ def test_human_pause_requires_actual_same_local_session_clearance(raw):
     assert update(s, token, 'complete', evidence(raw))[1]['state'] == 'done'
 
 
-def test_expired_human_session_never_auto_requeues(raw):
+def test_expired_human_session_with_nothing_submitted_is_recovered_with_backoff(raw):
+    # Dec 5 2026: nothing was mid-submit, so a lapsed pause/claim is requeued
+    # with backoff (the worker reuses verified bookings) instead of manual.
     s, token = assigned(raw)
     update(s, token, 'pause_human', {'desktop_session_id': 'mock'}, reason='Human check')
     assert update(s, token, 'resume_human', {}, now=NOW + 901)[0] == 409
     assert s.get('mock')['state'] == 'awaiting_human_verification'  # rejected transaction rolls back safely
     assert api(s, '/queue/claim', now=NOW + 3600)[0] == 200
-    assert s.get('mock')['state'] == 'manual'
+    row = s.get('mock')
+    assert row['state'] == 'retry' and row['due'] == NOW + 3600 + 300
+    assert row['metadata']['claim_recovery'][0]['outcome'] == 'retry'
 
 
 def test_unknown_submit_never_retry(raw):
@@ -705,5 +709,6 @@ def test_claim_marks_past_dated_after_1am_pacific(raw):
     code, body = api(s, '/queue/claim', {'limit': 1}, now=now)
     assert code == 200
     assert body['jobs'] == []
-    assert s.get('orlando')['state'] == 'manual'
-    assert s.get('orlando')['reason'] == 'Past or invalid source date; never move to tonight'
+    assert s.get('orlando')['state'] == 'expired'
+    assert s.get('orlando')['metadata']['expired']['previous_state'] == 'queued'
+    assert s.get('orlando')['reason'].startswith('Event date passed; archived')

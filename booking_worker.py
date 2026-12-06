@@ -51,6 +51,11 @@ DEFAULT_BASE_URL = "https://amy-production-1616.up.railway.app"
 # sat in page.goto for 74 minutes). About six minutes is enough for a
 # normal booking plus a couple of 60s page-load retries.
 JOB_TIME_CAP_SECONDS = 360
+# Crash recovery (Dec 5 2026 spec sec 2): tries in total per pickup, the
+# sleep before each in-place retry, and the queue backoff afterwards.
+UNEXPECTED_TRIES = 3
+UNEXPECTED_BACKOFF = (10, 30)
+UNEXPECTED_REQUEUE_SECONDS = 300
 
 
 # Pre-submit TAO stop reasons that mean the list has no inventory for this
@@ -685,41 +690,90 @@ class Worker:
         meta = {"worker": "railway", **stop.extra}
         if stop.action == "retry":
             meta["submission_attempted"] = False
+        if stop.action == "confirm_retry":
+            # Booked; only the confirmation failed. The queue retries the
+            # confirmation alone with backoff (no rebook). An older queue
+            # without this action, or a job with no saved booking, refuses
+            # (409): fall back to manual exactly as before.
+            code, body = self.api.update(ref, token, "confirm_retry", meta, stop.reason)
+            if code == 200:
+                log.warning("Job %s -> confirmation retry scheduled: %s", ref, stop.reason)
+                return {"status": "confirm_retry", "ref": ref, "reason": stop.reason, "http": code,
+                        "state": (body or {}).get("state") if isinstance(body, dict) else None}
+            stop = Stop("manual", stop.reason, **stop.extra)
+            meta = {"worker": "railway", **stop.extra}
         code, body = self.api.update(ref, token, stop.action, meta, stop.reason)
         log.warning("Job %s -> %s: %s (HTTP %s)", ref, stop.action, stop.reason, code)
         if stop.action in ("manual", "uncertain"):
             self._alert(ref, stop.action, stop.reason, raw)
         return {"status": stop.action, "ref": ref, "reason": stop.reason, "http": code}
 
+    def _unresolved_submits(self, job, ref, raw):
+        """Reconcile before any retry: venue|night submits that started with no
+        verified result, from the local ledger (incl. fallback venues and
+        split parts) and the queue's saved progress. Booked nights are safe."""
+        out = []
+        prefix = f"{ref}|"
+        for key, entry in (self.ledger._load() or {}).items():
+            if key.startswith(prefix) and not key.endswith("|emails") and (entry or {}).get("state") == "submitting" \
+                    and not ((entry or {}).get("record") or {}).get("verified"):
+                out.append(key[len(prefix):])
+        try:
+            import worker_store
+            progress = ((job.get("metadata") or {}).get("progress") or {})
+            for night in worker_store.unresolved_submits(progress):
+                local = self.ledger.get(f"{ref}|{night}") or {}
+                if not ((local.get("record") or {}).get("verified")):
+                    out.append(night)
+        except Exception:  # noqa: BLE001
+            pass
+        return sorted(set(out))
+
     def _handle_unexpected(self, job, ref, token, raw, exc):
+        """Recover a crashed job (TargetClosedError, Chrome crash, CDP drop,
+        network/session timeout). Reconcile first: a submit with no verified
+        result is escalated as uncertain and NEVER retried. Otherwise restart
+        the browser and retry in place with backoff, up to UNEXPECTED_TRIES
+        tries in total (verified nights are reused, never resubmitted), then
+        hand the job back to the queue with a short backoff."""
         log.exception("Job %s failed unexpectedly", ref)
-        attempted = any((self.ledger.get(night_key(ref, v, n)) or {}).get("state") in ("submitting", "booked")
-                        for v, n in self._safe_nights(raw))
-        if not attempted and retryable_browser_error(exc):
+        tries = 1
+        while True:
+            pending = self._unresolved_submits(job, ref, raw)
+            if pending:
+                reason = (f"Worker error ({type(exc).__name__}: {str(exc)[:300]}) after a submit started on "
+                          f"{', '.join(pending)} with no confirmed result; reconcile before any retry. Not resubmitted")
+                self.api.update(ref, token, "uncertain", {"worker": "railway", "unresolved": pending}, reason)
+                self._alert(ref, "uncertain", reason, raw)
+                return {"status": "uncertain", "ref": ref, "reason": reason}
+            if not retryable_browser_error(exc) or tries >= UNEXPECTED_TRIES:
+                break
+            delay = UNEXPECTED_BACKOFF[min(tries - 1, len(UNEXPECTED_BACKOFF) - 1)]
+            log.warning("Job %s: recoverable error (%s); restarting the browser and retrying in %ss (try %d/%d)",
+                        ref, type(exc).__name__, delay, tries + 1, UNEXPECTED_TRIES)
             try:
                 import browser_host
-                log.warning("Job %s: browser error (%s); restarting and retrying once",
-                            ref, type(exc).__name__)
                 browser_host.restart()
+            except Exception:  # noqa: BLE001
+                log.exception("Browser restart failed before retry")
+            self.sleep(delay)
+            tries += 1
+            try:
                 return self._run_job(job, ref, token, raw)
             except Stop as stop:
                 return self._finish_stop(ref, token, raw, stop)
             except Exception as retry_exc:  # noqa: BLE001
-                log.exception("Job %s retry after browser restart failed", ref)
+                log.exception("Job %s retry %d failed", ref, tries)
                 exc = retry_exc
-                attempted = any((self.ledger.get(night_key(ref, v, n)) or {}).get("state") in ("submitting", "booked")
-                                for v, n in self._safe_nights(raw))
-                if not attempted and retryable_browser_error(exc):
-                    return self._finish_stop(ref, token, raw, Stop(
-                        "retry",
-                        f"Worker error ({type(exc).__name__}: {str(exc)[:300]}); "
-                        "left queued for the next pickup",
-                    ))
-        action = "uncertain" if attempted else "manual"
-        reason = f"Worker error ({type(exc).__name__}: {str(exc)[:300]}); not retried"
-        self.api.update(ref, token, action, {"worker": "railway"}, reason)
-        self._alert(ref, action, reason, raw)
-        return {"status": action, "ref": ref, "reason": reason}
+        # Nothing is mid-submit: hand back to the queue with a backoff. The
+        # queue's own attempt limit (3 claims) moves it to manual after that.
+        kind = "recoverable" if retryable_browser_error(exc) else "unexpected"
+        return self._finish_stop(ref, token, raw, Stop(
+            "retry",
+            f"Worker error ({type(exc).__name__}: {str(exc)[:300]}); nothing mid-submit, "
+            f"auto-retry after {tries} tr{'y' if tries == 1 else 'ies'}",
+            kind=kind, retry_in=UNEXPECTED_REQUEUE_SECONDS if kind == "recoverable" else 900,
+        ))
 
     @staticmethod
     def _safe_nights(raw):
@@ -847,6 +901,7 @@ class Worker:
             raise Stop("manual", f"Source request malformed ({exc})")
         self._job_raw = raw
         progress = ((job.get("metadata") or {}).get("progress") or {}).get("bookings") or {}
+        self._progress_bookings = progress if isinstance(progress, dict) else {}
         out = []
         self._booked_so_far = out
         self._tickets_only = []
@@ -1045,6 +1100,13 @@ class Worker:
             if rec.get("verified") and rec.get("date") == night and rules.is_nightclub(rec.get("venue")) and (
                     rec.get("order_id") or rec.get("system")):
                 return item
+        for key, rec in (getattr(self, "_progress_bookings", None) or {}).items():
+            # Saved on the queue by whichever worker booked it (resume after a
+            # crash or on another box without this ledger).
+            if isinstance(rec, dict) and str(key).endswith(f"|{night}") and rec.get("verified") and \
+                    rec.get("date") == night and rules.is_nightclub(rec.get("venue")) and (
+                    rec.get("order_id") or rec.get("system")):
+                return {"record": rec, "meta": {}}
         prefix, suffix = f"{ref}|", f"|{night}"
         for key, entry in (self.ledger._load() or {}).items():
             rec = (entry or {}).get("record") or {}
@@ -1232,8 +1294,15 @@ class Worker:
         self.ledger.put(key, entry)
         stall_watchdog.mark_progress(self.evidence_dir.parent, ref)
         if token:
-            self.api.update(ref, token, "progress", {"progress": {"bookings": {key.split("|", 1)[1]: entry.get("record")}}}
-                            if entry.get("record") else {"progress": {"submitting": {key.split("|", 1)[1]: True}}})
+            night = key.split("|", 1)[1]
+            if entry.get("record"):
+                # Booked: save the record AND clear this night's submit flag, so
+                # a lost claim later is recoverable (a stale flag on a booked
+                # night made Chris Melendez's Dec 5 job look mid-submit).
+                body = {"progress": {"bookings": {night: entry.get("record")}, "submitting": {night: False}}}
+            else:
+                body = {"progress": {"submitting": {night: True}}}
+            self.api.update(ref, token, "progress", body)
 
     def _clear_unsubmitted(self, ref, token, key):
         """The click never registered: drop the submitting flag so the worker can retry."""
@@ -1871,7 +1940,11 @@ class Worker:
             # If not (a second order for the same night, or a newly added
             # venue), the "Updated:" version is sent once instead, so the guest
             # and team still hear about the new order (Thomas, Nov 16 2026).
-            code, body = self.api.send_branded({**payload, "report_prior": True})
+            try:
+                code, body = self.api.send_branded({**payload, "report_prior": True})
+            except (OSError, ValueError) as exc:  # network drop / bad gateway body
+                raise Stop("confirm_retry", f"{kind} email not sent ({type(exc).__name__}: {str(exc)[:150]}); "
+                           "bookings done, DO NOT rebook", kind="confirmation")
             result = (body or {}).get("result") if isinstance(body, dict) else None
             if code == 200 and isinstance(result, dict) and result.get("sent") and result.get("id"):
                 return result["id"]
@@ -1899,8 +1972,12 @@ class Worker:
                 log.info("send-branded hourly cap reached; waiting 2 min before sending the %s email", kind)
                 self.sleep(120)
                 continue
-            raise Stop("manual", f"{kind} email not sent (HTTP {code}: {str(result or body)[:200]}); "
-                       "bookings done, DO NOT rebook")
+            # Booked, confirmation not delivered (429 send cap, 5xx, ...): the
+            # queue retries the confirmation only, with backoff (10 min -> 8 h),
+            # instead of parking a booked guest in manual (116 such alerts by
+            # Dec 5 2026). Never rebooks: saved bookings are reused.
+            raise Stop("confirm_retry", f"{kind} email not sent (HTTP {code}: {str(result or body)[:200]}); "
+                       "bookings done, DO NOT rebook", kind="confirmation")
 
     def _alert(self, ref, state, reason, raw):
         if not self.alerts:
@@ -2101,6 +2178,10 @@ def retryable_browser_error(exc):
         "target closed",
         "connection closed",
         "job exceeded the",
+        "urlopen error",
+        "connection reset",
+        "remote end closed connection",
+        "temporary failure in name resolution",
     ))
 
 
