@@ -261,17 +261,29 @@ def _finish_submitted(worker, job, booked):
     ref, token, raw = job["ref"], job.get("claim_token"), job.get("raw") or {}
     bookings = [{"record": item["record"], "meta": item.get("meta") or {}} for item in booked]
     evidence = {"verified": True, "worker": "railway", "bookings": [b["record"] for b in bookings]}
-    evidence["email_receipts"] = worker._send_emails(job, ref, token, raw, bookings)
+    try:
+        # Confirm what is booked now (guest never waits on the other nights);
+        # nights booked later go out as one "Updated:" confirmation.
+        evidence["email_receipts"] = worker._send_emails(job, ref, token, raw, bookings)
+    except bw.Stop as stop:
+        # e.g. confirm_retry on a 429: the queue retries the confirmation only.
+        worker._finish_stop(ref, token, raw, stop)
+        return "partial"
     needed = set(bw.source_nights(raw))
     have = {(b["record"].get("venue"), b["record"].get("date")) for b in bookings}
     if needed - have:
-        worker.api.update(
-            ref, token, "manual",
-            {"worker": "railway", "evidence": evidence, "progress": {"bookings": {
-                f"{r['venue']}|{r['date']}": r for r in evidence["bookings"]
-            }}},
-            "Stall watchdog: some nights booked; remaining nights need review; DO NOT rebook",
-        )
+        # Dec 5 2026: some nights booked, nothing mid-submit (checked by the
+        # caller). Save the bookings and retry the job with a short backoff:
+        # the worker reuses every verified night, books only the rest, and
+        # sends one confirmation. Never resubmits a booked night.
+        worker.api.update(ref, token, "progress", {"progress": {"bookings": {
+            f"{r['venue']}|{r['date']}": r for r in evidence["bookings"]}}})
+        code, _ = worker.api.update(
+            ref, token, "retry", {"worker": "railway", "submission_attempted": False, "retry_in": 300},
+            "Stall watchdog: some nights booked; remaining nights retry automatically; booked nights reused")
+        if code != 200:
+            worker.api.update(ref, token, "manual", {"worker": "railway", "evidence": evidence},
+                              "Stall watchdog: some nights booked; remaining nights need review; DO NOT rebook")
         return "partial"
     code, body = worker.api.update(ref, token, "complete", {"evidence": evidence}, "Booked by Railway worker")
     if code != 200:
