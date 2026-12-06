@@ -198,8 +198,8 @@ def test_audit_does_not_flag_quiet_window_jobs_as_stuck(tmp_path):
     m, _ = mon(tmp_path, api, pickup_allowed=bw.pickup_allowed)
     wm.mark_pickup(tmp_path, ts(2026, 12, 4, 0, 30))
     assert m.audit(now=ts(2026, 12, 4, 9, 30))["flagged"] == 0
-    assert m.audit(now=ts(2026, 12, 4, 10, 30))["flagged"] == 0  # under 45 min since 10:00, no pickup after
-    assert [i["ref"] for i in m.audit(now=ts(2026, 12, 4, 10, 50))["items"]] == ["q1"]
+    assert m.audit(now=ts(2026, 12, 4, 10, 5))["flagged"] == 0  # under 10 min since 10:00, no pickup after
+    assert [i["ref"] for i in m.audit(now=ts(2026, 12, 4, 10, 15))["items"]] == ["q1"]
 
 
 def test_api_down_warns_once_per_ten_minutes(tmp_path, caplog):
@@ -256,10 +256,10 @@ def test_todays_bug_queued_after_pickup_or_45_min(tmp_path):
     ana = job("ana", "queued", created=ts(2026, 11, 16, 19, 14))
     kirk = job("kirk", "queued", created=ts(2026, 11, 16, 19, 27))
     m, sent = mon(tmp_path, FakeApi([ana, kirk]))
-    out = m.audit(now=ts(2026, 11, 16, 19, 50))
+    out = m.audit(now=ts(2026, 11, 16, 19, 20))
     assert out["flagged"] == 0  # young, no pickup since
-    out = m.audit(now=ts(2026, 11, 16, 20, 0))
-    assert [i["ref"] for i in out["items"]] == ["ana"]  # 46 min
+    out = m.audit(now=ts(2026, 11, 16, 19, 30))
+    assert [i["ref"] for i in out["items"]] == ["ana"]  # due 16 min, not picked up (Dec 5 2026: 10-min threshold)
     wm.mark_pickup(tmp_path, ts(2026, 11, 16, 20, 1))
     out = m.audit(now=ts(2026, 11, 16, 20, 5))
     assert sorted(i["ref"] for i in out["items"]) == ["ana", "kirk"]
@@ -431,3 +431,52 @@ def test_post_alert_sends_auth_header_and_retries():
 
 def test_post_alert_never_sends_under_tests_without_opener():
     assert amyi.post_alert({"type": "worker_alert"}, url="https://hook/x") is None
+
+
+# --- progress health (Tom, Dec 5 2026) -----------------------------------------
+
+def test_retry_due_but_not_picked_up_is_flagged(tmp_path):
+    m, _ = mon(tmp_path, FakeApi([job("r", "retry", created=NOW - 3600, due=NOW - 11 * 60, reason="crash")]))
+    assert [i["problem"] for i in m.audit(now=NOW)["items"]] == ["retry_not_picked_up"]
+
+
+def test_repeated_confirmation_failures_flagged_once_per_6h(tmp_path):
+    j = job("c", "retry", created=NOW - 3600, due=NOW + 3600, reason="guest email not sent (HTTP 429)")
+    j["metadata"] = {"confirmation_retry": {"count": 3, "last_reason": "HTTP 429", "at": NOW - 60}}
+    m, sent = mon(tmp_path, FakeApi([j]))
+    assert [i["problem"] for i in m.audit(now=NOW)["items"]] == ["confirmation_failing"]
+    assert m.audit(now=NOW + 600)["sent"] == 0          # deduped
+
+
+def test_queue_api_errors_alert_after_ten_minutes_then_recovered(tmp_path):
+    class Flaky(FakeApi):
+        down = True
+
+        def jobs(self, state="queued", limit=100):
+            return (503, None) if self.down else super().jobs(state, limit)
+    api = Flaky([])
+    m, sent = mon(tmp_path, api)
+    m.sweep(lambda r: {}, NOW)
+    assert m.audit(jobs=[], now=NOW + 300)["flagged"] == 0
+    m.sweep(lambda r: {}, NOW + 660)
+    out = m.audit(jobs=[], now=NOW + 660)
+    assert [i["problem"] for i in out["items"]] == ["queue_api_errors"]
+    api.down = False
+    m.sweep(lambda r: {}, NOW + 900)
+    out = m.audit(jobs=[], now=NOW + 900)
+    assert [i["problem"] for i in out["items"]] == ["recovered:queue_api_errors"]
+    assert m.audit(jobs=[], now=NOW + 1500)["flagged"] == 0   # recovered note sent once
+
+
+def test_posh_silence_on_friday_evening(tmp_path):
+    fri = ts(2026, 12, 4, 22, 0)
+    old = job("p", "done", created=fri - 4 * 3600)
+    old["raw"]["posh"] = {"order_number": "1"}
+    m, _ = mon(tmp_path, FakeApi([]))
+    assert [i["problem"] for i in m.audit(jobs=[old], now=fri)["items"]] == ["posh_webhook_silent"]
+    fresh = job("p2", "done", created=fri - 600)
+    fresh["raw"]["source"] = "Posh"
+    m2, _ = mon(tmp_path / "b", FakeApi([]))
+    assert m2.audit(jobs=[old, fresh], now=fri)["flagged"] == 0
+    tue = ts(2026, 12, 8, 22, 0)
+    assert m2.audit(jobs=[old], now=tue)["flagged"] == 0
