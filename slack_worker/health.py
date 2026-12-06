@@ -7,13 +7,28 @@ pickup, with a grace period) and no worker activity since.
 """
 from datetime import datetime, timedelta
 import os
+from zoneinfo import ZoneInfo
 
 from .views import IN_FLIGHT, PHOENIX
 
-# Same rule as booking_worker.pickup_allowed (instant pickup; quiet window
-# Thu-Sun 1:00 AM Pacific-10:00 AM Phoenix). Imported so the stall check
-# cannot drift from the worker schedule.
-from booking_worker import pickup_allowed
+LOS_ANGELES = ZoneInfo('America/Los_Angeles')
+QUIET_DAYS = frozenset({3, 4, 5, 6})   # Thu-Sun (Phoenix weekday)
+QUIET_START_PACIFIC_HOUR = 1
+QUIET_END_HOUR = 10
+
+
+def pickup_allowed(ts):
+    """Same rule as booking_worker.pickup_allowed (instant pickup; quiet window
+    Thu-Sun 1:00 AM Pacific-10:00 AM Phoenix). Duplicated here on purpose: the
+    Slack worker image contains only slack_worker/, so it must never import
+    booking_worker (that crash-looped both Slack services on Dec 5 2026).
+    tests/test_slack_worker_standalone.py checks the two stay identical."""
+    local = datetime.fromtimestamp(ts, PHOENIX)
+    if local.weekday() not in QUIET_DAYS:
+        return True
+    start = datetime(local.year, local.month, local.day, QUIET_START_PACIFIC_HOUR, 0, tzinfo=LOS_ANGELES)
+    end = local.replace(hour=QUIET_END_HOUR, minute=0, second=0, microsecond=0)
+    return not (start.timestamp() <= ts < end.timestamp())
 
 
 def grace_minutes():
