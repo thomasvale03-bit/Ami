@@ -168,8 +168,12 @@ def build(jobs, status=None, health=None, now=None, hours=24):
         booked = saved_bookings(meta)
         reason = j.get("reason") or ""
         kind = None
+        if state == "manual" and reason.startswith("Scottsdale door-list venue"):
+            continue  # on the Scottsdale door list automatically; nothing to do
         if state in ACTION_STATES:
             kind = state
+        elif state == "retry" and (meta.get("last_retry") or {}).get("kind") == "awaiting_customer":
+            kind = "awaiting guest reply"
         elif state == "done" and booked and not guest_receipt(meta) and not (meta.get("evidence") or {}).get(
                 "confirmation_deferred") and not (meta.get("evidence") or {}).get("tickets_only"):
             kind, reason = "unconfirmed", "Booked but no guest confirmation receipt saved"
@@ -190,6 +194,8 @@ def build(jobs, status=None, health=None, now=None, hours=24):
             "venues": venues, "female": f, "male": m, "state": kind, "reason": _short(reason),
             "booked": [b.get("order_id") for b in booked if b.get("order_id")],
             "action": ("Booked. Send the guest confirmation; do not rebook." if kind == "unconfirmed"
+                       else "Correction email sent once. When the guest replies, record the details with "
+                            "owner-correct; the worker then books." if kind == "awaiting guest reply"
                        else action_for(reason)),
             "refs": [j["ref"]],
         }

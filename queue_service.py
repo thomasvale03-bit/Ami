@@ -17,6 +17,7 @@ PHOENIX = ZoneInfo('America/Phoenix')
 PACIFIC = ZoneInfo('America/Los_Angeles')
 # A night for date D stays current until 01:00 on D+1 Pacific (Tom, Dec 4 2026).
 NIGHT_END_HOUR = 1
+SCOTTSDALE_REASON = 'Scottsdale door-list venue (no booking integration); on the door list by event date, never TAO'
 HELD_REFS = frozenset({'1a1b3491f8da2fff', '1a1b3778ba3bf808'})
 
 
@@ -89,6 +90,38 @@ def exceptions_summary(s, limit=100, now=None):
     return {'count': len(items), 'by_state': counts, 'jobs': items}
 
 
+def door_list(s, venue, night):
+    """Scottsdale door list for one venue/night from the queue, by EVENT date
+    (signup age does not matter), with promoter attribution. Read-only."""
+    from config import rules, venues as venue_cfg
+    date.fromisoformat(night)
+    canon = rules.scottsdale_venue([venue]) or venue
+    out, seen = [], set()
+    for row in s.all_jobs():
+        raw = row.get('raw') or {}
+        reason = (row.get('reason') or '').lower()
+        if row.get('state') == 'closed' and ('duplicate' in reason or 'test' in reason):
+            continue
+        sd = raw.get('start_date') or ''
+        ed = raw.get('end_date') or sd
+        if not sd or not (sd <= night <= ed):
+            continue
+        posh = raw.get('posh') or {}
+        if rules.scottsdale_venue([posh.get('event_name') or ''] + list(raw.get('venues') or [])) != canon:
+            continue
+        key = (posh.get('order_number') or '') or f"{(raw.get('email') or '').lower()}:{sd}"
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({'ref': row['ref'], 'name': raw.get('name') or '', 'email': raw.get('email') or '',
+                    'women': int(raw.get('female_count') or 0), 'men': int(raw.get('male_count') or 0),
+                    'order_number': posh.get('order_number') or '', 'source': raw.get('source') or 'website',
+                    'promoter': venue_cfg.attribution(raw), 'state': row.get('state')})
+    return {'venue': canon, 'night': night, 'count': len(out),
+            'women': sum(o['women'] for o in out), 'men': sum(o['men'] for o in out), 'guests': out,
+            'workflow': (venue_cfg.venue_info(canon) or {}).get('provider', 'door_list')}
+
+
 def source_policy(ref, raw, today):
     """Preserve source: never silently infer dates or choose a fallback venue."""
     from config import rules
@@ -115,6 +148,13 @@ def source_policy(ref, raw, today):
         if int(raw.get('male_count') or 0) + int(raw.get('female_count') or 0) < 1:
             return 'Party size missing; manual review required'
         venues = [rules.normalize_venue_name(v) for v in raw.get('venues', [])]
+        if venues and all(rules.scottsdale_venue([v]) for v in venues):
+            # Scottsdale has no booking integration: never routed to TAO. The
+            # guest is on the venue's door list by event date (GET
+            # /queue/door-list) and the Fri/Sat 7:43 PM team list.
+            return SCOTTSDALE_REASON
+        if any(rules.scottsdale_venue([v]) for v in venues):
+            return 'Mixed Scottsdale/Las Vegas request; Scottsdale goes on the door list, Vegas needs review'
         if any(rules.is_manual_venue(v) for v in venues):
             return 'Venue stays manual'
         if not venues or any(not rules.is_known_vegas_venue(v) and not rules.is_manual_venue(v) for v in venues):
@@ -535,6 +575,14 @@ def handle(method, url, headers, payload, *, s=None, now=None):
                                venue=raw.get('venues', []), dates=[raw.get('start_date', '')])
             job_tracker.update(row['ref'], queue_owned=True, status='queue:' + row['state'])
             return 200, row
+        if method == 'POST' and path.startswith('/queue/owner-correct/'):
+            if not isinstance(payload, dict):
+                raise Conflict('JSON object required')
+            ref = unquote(path[len('/queue/owner-correct/'):])
+            return 200, s.owner_correct(ref, payload.get('owner_approval'), now, payload.get('fields'))
+        if method == 'GET' and path == '/queue/door-list':
+            query = parse_qs(urlparse(url).query)
+            return 200, door_list(s, query.get('venue', [''])[0], query.get('night', [''])[0])
         if method == 'POST' and path.startswith('/queue/owner-close/'):
             if not isinstance(payload, dict):
                 raise Conflict('JSON object required')
