@@ -5,9 +5,12 @@ Replaces the billable assistant routines ("Wake booking worker",
 usage cost; the assistant is woken (one batched AMYI webhook) only when a real
 problem is found.
 
-  * fast intake sweep (~15 min, 24/7): queued jobs and retry jobs whose due
-    time has passed -> run a normal pickup right away (the slot schedule is
-    now only a backstop). Two cheap GETs when idle.
+  * instant queue poll (every ~75 s, Dec 5 2026; replaces the 15-min sweep and
+    the slot schedule): queued jobs and retry jobs whose due time has passed ->
+    run a normal pickup right away. Two cheap GETs when idle, no browser, no
+    log line (idle shows only in the 10-min heartbeat). Paused during the quiet
+    window Thu-Sun 1-10 AM Phoenix (no API calls at all). A pickup that
+    handled nothing backs the poll off for 10 min so a refused claim cannot spin.
   * self-health (with the sweep): CDP port down and no run in progress ->
     relaunch Chrome; flag a browser that will not come back.
   * stuck-sign-up audit (~30 min): one GET of the whole queue, then flags
@@ -45,7 +48,9 @@ import stall_watchdog
 log = logging.getLogger("amy.monitor")
 PHOENIX = ZoneInfo("America/Phoenix")
 
-SWEEP_SECONDS = int(os.environ.get("AMY_WORKER_SWEEP_SECONDS", "900"))
+SWEEP_SECONDS = int(os.environ.get("AMY_WORKER_SWEEP_SECONDS", "75"))
+EMPTY_PICKUP_BACKOFF_SECONDS = 600
+WARN_THROTTLE_SECONDS = 600
 AUDIT_SECONDS = int(os.environ.get("AMY_WORKER_AUDIT_SECONDS", "1800"))
 STUCK_QUEUED_SECONDS = 45 * 60
 LEASE_STALE_SECONDS = 30 * 60
@@ -221,7 +226,11 @@ class Dedupe:
 class Monitor:
     def __init__(self, api, work_dir, *, clock=time.time, sender=None, dry_run=False,
                  sweep_every=SWEEP_SECONDS, audit_every=AUDIT_SECONDS, browser=None,
-                 browser_plain=None):
+                 browser_plain=None, pickup_allowed=None):
+        self.pickup_allowed = pickup_allowed or (lambda ts: True)
+        self.polls = self.pickups = 0
+        self.backoff_until = 0.0
+        self._warned = {}
         self.api, self.dir, self.clock, self.dry_run = api, Path(work_dir), clock, dry_run
         self.sender = sender or default_sender
         self.sweep_every, self.audit_every = sweep_every, audit_every
@@ -241,15 +250,36 @@ class Monitor:
         if run_in_progress(self.dir):
             return None
         out = {}
-        if now - self.last_sweep >= self.sweep_every:
+        if now - self.last_sweep >= self.sweep_every and self.pickup_allowed(now):
             self.last_sweep = now
-            out["sweep"] = self.sweep(run_pickup, now)
+            if now >= self.backoff_until:
+                out["sweep"] = self.sweep(run_pickup, now)
         if now - self.last_audit >= self.audit_every:
             self.last_audit = now
             out["audit"] = self.audit(now=self.clock())
         return out or None
 
     # -- sweep + health --
+    def _warn_once(self, key, msg, *args):
+        """Warn at most once per WARN_THROTTLE_SECONDS per key (a down API must not
+        log every 75 s)."""
+        t = self.clock()
+        if t - self._warned.get(key, -1e18) >= WARN_THROTTLE_SECONDS:
+            self._warned[key] = t
+            log.warning(msg, *args)
+
+    def poll_stats(self):
+        return "%d polls, %d pickups since start" % (self.polls, self.pickups)
+
+    def effective_start(self, created):
+        """When a job created in the quiet window could first be picked up."""
+        t = float(created)
+        for _ in range(12 * 6):
+            if self.pickup_allowed(t):
+                break
+            t += 600
+        return t
+
     def due_jobs(self, now):
         due = []
         for state in SWEEP_STATES:
@@ -257,7 +287,7 @@ class Monitor:
                 continue  # not a server state today; listed for completeness
             code, body = self.api.jobs(state, 100)
             if code != 200:
-                log.warning("SWEEP queue read %s HTTP %s", state, code)
+                self._warn_once(f"read:{state}:{code}", "SWEEP queue read %s HTTP %s", state, code)
                 continue
             for job in (body or {}).get("jobs") or []:
                 if float(job.get("due") or 0) <= now:
@@ -294,17 +324,22 @@ class Monitor:
         self.health_items = [bad] if bad else []
         try:
             due = self.due_jobs(now)
-        except Exception:  # noqa: BLE001
-            log.exception("SWEEP queue read failed")
+        except Exception as exc:  # noqa: BLE001
+            self._warn_once("read_failed", "SWEEP queue read failed: %s", type(exc).__name__)
             return {"status": "error"}
+        self.polls += 1
         refs = [j.get("ref") for j in due]
         if not due:
-            log.info("SWEEP idle: no due queued/retry jobs")
-            return {"status": "idle", "due": 0}
+            return {"status": "idle", "due": 0}  # silent: idle shows in the heartbeat only
         log.info("SWEEP %d due job(s) %s; starting pickup now", len(due), ",".join(refs))
         if self.dry_run:
             return {"status": "would_pickup", "due": len(due), "refs": refs}
+        self.pickups += 1
         result = run_pickup("sweep")
+        if isinstance(result, dict) and result.get("handled") == 0:
+            self.backoff_until = now + EMPTY_PICKUP_BACKOFF_SECONDS
+            log.warning("SWEEP pickup handled 0 of %d due job(s) (%s); next poll in %ds",
+                        len(due), result.get("status"), EMPTY_PICKUP_BACKOFF_SECONDS)
         return {"status": "pickup", "due": len(due), "refs": refs, "result_status": (result or {}).get("status")}
 
     # -- audit --
@@ -340,6 +375,9 @@ class Monitor:
             ref = job.get("ref") or ""
             if state in RUNNABLE_STATES:
                 if float(job.get("due") or 0) > now:
+                    continue
+                created = self.effective_start(created)  # a quiet-window job waits until 10 AM
+                if created > now:
                     continue
                 age = now - created
                 after_pickup = last_pickup and last_pickup > created + 60

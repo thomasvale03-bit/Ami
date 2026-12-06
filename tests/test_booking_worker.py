@@ -382,23 +382,23 @@ def _ts(y, mo, d, h, mi):
     return datetime(y, mo, d, h, mi, tzinfo=q.PHOENIX).timestamp()
 
 
-@pytest.mark.parametrize('day', [9, 10, 11])  # Mon-Wed Nov 9-11 2026
-def test_schedule_mon_wed_every_three_hours(day):
-    allowed = {h for h in range(24) if bw.scheduled_slot(_ts(2026, 11, day, h, 0))}
-    assert allowed == {0, 3, 6, 9, 12, 15, 18, 21}
+@pytest.mark.parametrize('day', [9, 10, 11])  # Mon-Wed Nov 9-11 2026: no quiet window
+def test_pickup_allowed_all_day_mon_wed(day):
+    assert all(bw.pickup_allowed(_ts(2026, 11, day, h, m)) for h in range(24) for m in (0, 30, 59))
 
 
-@pytest.mark.parametrize('day', [12, 13, 14, 15])  # Thu-Sun Nov 12-15 2026
-def test_schedule_thu_sun(day):
-    allowed = {h for h in range(24) if bw.scheduled_slot(_ts(2026, 11, day, h, 5))}
-    assert allowed == {0, 10, 12, 14, 16, 18, 19, 20, 21, 22, 23}
-    assert not any(bw.scheduled_slot(_ts(2026, 11, day, h, 0)) for h in range(1, 10))
+@pytest.mark.parametrize('day', [12, 13, 14, 15])  # Thu-Sun Nov 12-15 2026: quiet 1:00-9:59 AM
+def test_pickup_quiet_window_thu_sun(day):
+    quiet = {h for h in range(24) if not bw.pickup_allowed(_ts(2026, 11, day, h, 0))}
+    assert quiet == set(range(1, 10))
+    assert bw.pickup_allowed(_ts(2026, 11, day, 0, 59)) and not bw.pickup_allowed(_ts(2026, 11, day, 1, 0))
+    assert not bw.pickup_allowed(_ts(2026, 11, day, 9, 59)) and bw.pickup_allowed(_ts(2026, 11, day, 10, 0))
 
 
-def test_schedule_window_and_legacy_ten_minute_option():
-    assert bw.scheduled_slot(_ts(2026, 11, 9, 3, 9)) == '2026-11-09T03'
-    assert bw.scheduled_slot(_ts(2026, 11, 9, 3, 10), window=10) is None
-    assert 'Mon Nov 09 03:00 AM' in bw.next_slot_label(_ts(2026, 11, 9, 1, 45))
+def test_next_pickup_label():
+    assert bw.next_pickup_label(_ts(2026, 11, 13, 3, 30)) == 'Fri Nov 13 10:00 AM MST'
+    assert bw.next_pickup_label(_ts(2026, 11, 13, 10, 0)) == 'now'
+    assert bw.next_pickup_label(_ts(2026, 11, 16, 3, 30)) == 'now'  # Monday
 
 
 def test_run_pickup_clears_queue_one_job_at_a_time(tmp_path):
@@ -419,11 +419,6 @@ def test_run_pickup_clears_queue_one_job_at_a_time(tmp_path):
     assert len(api.sent) == 6
 
 
-def test_run_window_widened_to_thirty_minutes():
-    assert bw.scheduled_slot(_ts(2026, 11, 9, 6, 29)) == '2026-11-09T06'
-    assert bw.scheduled_slot(_ts(2026, 11, 9, 6, 30)) is None
-
-
 class CountingWorker:
     def __init__(self):
         self.runs = 0
@@ -433,23 +428,35 @@ class CountingWorker:
         return {'status': 'run_done', 'handled': 0}
 
 
-def test_pickup_step_once_per_hour_even_across_restart(tmp_path):
+def test_pickup_step_only_runs_on_kick_and_never_in_quiet_window(tmp_path):
     w = CountingWorker()
     state = bw.SlotState(tmp_path)
     t = _ts(2026, 11, 9, 6, 3)
-    assert bw.pickup_step(w, state, t)[0] == '2026-11-09T06'
-    assert bw.pickup_step(w, state, t + 60) == (None, None)
-    assert bw.pickup_step(w, bw.SlotState(tmp_path), t + 120, kicked=True) == (None, None)  # restart + kick
-    assert w.runs == 1
-    assert bw.pickup_step(w, state, _ts(2026, 11, 9, 7, 0), kicked=True) == (None, None)  # not scheduled
-    assert w.runs == 1
+    assert bw.pickup_step(w, state, t) == (None, None)  # no scheduled runs any more
+    assert w.runs == 0
+    assert bw.pickup_step(w, state, t, kicked=True)[0] is not None
+    assert bw.pickup_step(w, state, t + 60, kicked=True)[0] is not None  # no once-per-hour gate
+    assert w.runs == 2 and state.last() is None
+    assert bw.pickup_step(w, state, _ts(2026, 11, 13, 3, 0), kicked=True) == (None, None)  # Fri 3 AM
+    assert w.runs == 2
 
 
-def test_live_loop_uses_wall_clock_after_vm_pause(tmp_path):
-    """A paused VM resumes with wall time jumped ahead: the next short step
-    sees the new time and runs the slot (late but inside the window)."""
-    w = CountingWorker()
-    times = iter([_ts(2026, 11, 9, 2, 58), _ts(2026, 11, 9, 2, 59), _ts(2026, 11, 9, 3, 17), _ts(2026, 11, 9, 3, 18)])
+class PollMonitor:
+    """Stands in for worker_monitor.Monitor: counts ticks."""
+    sweep_every, audit_every = 75, 1800
+
+    def __init__(self):
+        self.ticks = []
+
+    def tick(self, run_pickup, now=None):
+        self.ticks.append(now)
+
+
+def test_live_loop_uses_wall_clock_and_ticks_monitor_every_step(tmp_path):
+    """A paused VM resumes with wall time jumped ahead; every step re-reads the clock."""
+    w, m = CountingWorker(), PollMonitor()
+    times = iter([_ts(2026, 11, 9, 2, 58), _ts(2026, 11, 9, 2, 58), _ts(2026, 11, 9, 2, 59),
+                  _ts(2026, 11, 9, 3, 17), _ts(2026, 11, 9, 3, 17), _ts(2026, 11, 9, 3, 18)])
     calls = []
 
     def clock():
@@ -459,8 +466,9 @@ def test_live_loop_uses_wall_clock_after_vm_pause(tmp_path):
             raise KeyboardInterrupt
 
     with pytest.raises(KeyboardInterrupt):
-        bw.live_loop(w, tmp_path, step=5, clock=clock, sleep=calls.append)
-    assert w.runs == 1 and calls == [5, 5, 5]  # startup log read the clock once
+        bw.live_loop(w, tmp_path, step=5, clock=clock, sleep=calls.append, monitor=m, heartbeat=10**9)
+    assert w.runs == 0 and calls == [5, 5]  # idle loop launches nothing itself
+    assert m.ticks == [_ts(2026, 11, 9, 2, 59), _ts(2026, 11, 9, 3, 17)]  # each tick saw the fresh wall clock
 
 
 def test_kick_file_triggers_run_in_window(tmp_path):

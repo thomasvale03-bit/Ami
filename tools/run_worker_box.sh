@@ -2,9 +2,10 @@
 # Run the AMY booking worker on the Grok Bot box as a background process.
 # Usage: tools/run_worker_box.sh start|stop|status|ensure|kick
 #   ensure = start only if not running (safe to call from a routine after a box restart)
-#   kick   = ensure running, then ask for an immediate pickup if NOW is a scheduled
-#            pickup time (minute < 30). Idempotent: the worker records each hour it
-#            has run (data/last_slot) and ignores a kick for an hour already run.
+#   kick   = ensure running, then ask for an immediate pickup unless it is the quiet
+#            window (Thu-Sun 1-10 AM Phoenix). The worker itself polls the queue every
+#            ~75 s and starts a pickup as soon as a job is due (instant pickup), so a
+#            kick only skips the wait. A pickup with nothing due is a cheap no-op.
 #   run-now = owner-requested pickup outside the schedule: works the whole queue
 #            (batches of 25, one guest at a time). Only when Thomas asks.
 # Secrets are read from files (never put on the command line):
@@ -75,16 +76,11 @@ stop() {
 
 kick() {
   running || start >/dev/null
-  local slot last
-  slot="$(cd "$REPO" && python3 -c 'import time,booking_worker as b; print(b.scheduled_slot(time.time()) or "")')"
-  last="$(cat "$DATA/last_slot" 2>/dev/null || true)"
-  if [[ -z "$slot" ]]; then
-    echo "worker pid $(cat "$PIDFILE"): not a pickup time; next $(cd "$REPO" && python3 -c 'import time,booking_worker as b; print(b.next_slot_label(time.time()))')"
-  elif [[ "$slot" == "$last" ]]; then
-    echo "worker pid $(cat "$PIDFILE"): pickup $slot already ran"
-  else
+  if cd "$REPO" && python3 -c 'import sys,time,booking_worker as b; sys.exit(0 if b.pickup_allowed(time.time()) else 1)'; then
     mkdir -p "$DATA" && touch "$DATA/kick"
-    echo "worker pid $(cat "$PIDFILE"): pickup $slot requested (runs within 5 s)"
+    echo "worker pid $(cat "$PIDFILE"): pickup requested (runs within 5 s)"
+  else
+    echo "worker pid $(cat "$PIDFILE"): quiet window (Thu-Sun 1-10 AM); next pickup $(cd "$REPO" && python3 -c 'import time,booking_worker as b; print(b.next_pickup_label(time.time()))')"
   fi
 }
 

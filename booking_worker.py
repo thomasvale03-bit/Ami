@@ -288,40 +288,40 @@ def drais_offset():
         return None
 
 
-# --- Pickup schedule (Thomas, Nov 9 2026; America/Phoenix) ---------------------
-# Mon-Wed: every 3 hours. Thu-Sun: nothing 1 AM-10 AM, then 10 AM, noon, 2 PM,
-# 4 PM and every hour 6 PM through midnight. A run starts only in the first ten
-# minutes of a scheduled hour (same :00-:09 window as the server's hourly
-# pickup) and then claims ONE job at a time back to back until the queue is
-# empty (at most RUN_MAX_JOBS), so every job keeps its own one-hour lease.
-MON_WED_HOURS = frozenset({0, 3, 6, 9, 12, 15, 18, 21})
-THU_SUN_HOURS = frozenset({0, 10, 12, 14, 16, 18, 19, 20, 21, 22, 23})
+# --- Pickup schedule (Thomas, Dec 5 2026; America/Phoenix) ---------------------
+# Instant pickup: the in-worker monitor polls the queue every SWEEP_SECONDS
+# (~75 s, worker_monitor.py) and starts a pickup as soon as a due queued/retry
+# job exists, any day, any hour, EXCEPT the quiet window Thu-Sun 1:00 AM-9:59 AM
+# Phoenix (lists are dead then; nothing is polled or started). Mon-Wed has no
+# quiet window. Jobs that arrive in the quiet window start at 10:00 AM. A
+# pickup claims ONE job at a time back to back until the queue is empty (at
+# most RUN_MAX_JOBS), so every job keeps its own one-hour lease. This replaces
+# the Nov 9 slot schedule (every 3 h Mon-Wed; 10/12/2/4 then hourly 6 PM-12 AM
+# Thu-Sun) and the 15-minute sweep. The night-ends-1-AM-Pacific rule (PR #130)
+# lives in the booking rules, not here, and is unchanged.
+QUIET_DAYS = frozenset({3, 4, 5, 6})          # Thu, Fri, Sat, Sun (Python weekday)
+QUIET_START_HOUR, QUIET_END_HOUR = 1, 10      # 1:00 AM up to (not including) 10:00 AM
 RUN_MAX_JOBS = 25
 
 
-# Minutes after a scheduled hour in which a run may still start. The box VM is
-# paused while no agent is active, so a wake a few minutes late must still
-# pick up (AMY_WORKER_RUN_WINDOW_MIN, default 30).
-RUN_WINDOW_MIN = int(os.environ.get("AMY_WORKER_RUN_WINDOW_MIN", "30"))
-
-
-def scheduled_slot(ts, window=None):
-    """'YYYY-MM-DDTHH' when a pickup run may start at ts, else None."""
+def pickup_allowed(ts):
+    """True when a pickup may start at ts (anything except Thu-Sun 1-10 AM Phoenix)."""
     local = datetime.fromtimestamp(ts, PHOENIX)
-    if local.minute >= (RUN_WINDOW_MIN if window is None else window):
-        return None
-    hours = MON_WED_HOURS if local.weekday() <= 2 else THU_SUN_HOURS
-    return local.strftime("%Y-%m-%dT%H") if local.hour in hours else None
+    return not (local.weekday() in QUIET_DAYS and QUIET_START_HOUR <= local.hour < QUIET_END_HOUR)
 
 
-def next_slot_label(ts):
-    """Human label of the next scheduled run start, for the log."""
-    t = int(ts // 600 + 1) * 600
-    for _ in range(24 * 6 * 8):
-        if scheduled_slot(t):
-            return datetime.fromtimestamp(t, PHOENIX).strftime("%a %b %d %I:%M %p MST")
-        t += 600
-    return "unknown"
+def next_pickup_label(ts):
+    """Human label of when pickups are next allowed (now if allowed)."""
+    t = int(ts // 60) * 60
+    for _ in range(24 * 60):
+        if pickup_allowed(t):
+            break
+        t += 60
+    else:
+        return "unknown"
+    if t <= ts + 60:
+        return "now"
+    return datetime.fromtimestamp(t, PHOENIX).strftime("%a %b %d %I:%M %p MST")
 
 
 class SlotState:
@@ -361,18 +361,17 @@ class SlotState:
 
 
 def pickup_step(worker, state, now, kicked=False):
-    """One wall-clock check. Runs a pickup when the current Phoenix time is in
-    a scheduled slot not yet run. Returns (slot, result) or (None, None)."""
-    slot = scheduled_slot(now)
-    if kicked and not slot:
-        log.info("kick ignored: %s is not a scheduled pickup time (next %s)",
-                 datetime.fromtimestamp(now, PHOENIX).strftime("%a %I:%M %p"), next_slot_label(now))
-    if not slot or slot == state.last():
-        if kicked and slot:
-            log.info("kick ignored: pickup %s already ran", slot)
+    """Kick-file pickup. Scheduled pickups no longer exist (the monitor's ~75 s
+    queue poll starts them); a kick runs one pickup now unless it is the quiet
+    window. Returns (label, result) or (None, None)."""
+    if not kicked:
         return None, None
-    state.mark(slot)  # before running: a crash mid-run never re-runs the hour
-    log.info("Pickup run %s starting (%s)", slot, "kick" if kicked else "schedule")
+    if not pickup_allowed(now):
+        log.info("kick ignored: %s is in the quiet window (Thu-Sun 1-10 AM); pickups resume %s",
+                 datetime.fromtimestamp(now, PHOENIX).strftime("%a %I:%M %p"), next_pickup_label(now))
+        return None, None
+    slot = datetime.fromtimestamp(now, PHOENIX).strftime("%Y-%m-%dT%H:%M")
+    log.info("Pickup run %s starting (kick)", slot)
     stall_watchdog.start_run(state.dir, slot)
     _mark_pickup(state.dir, now)
     try:
@@ -382,14 +381,13 @@ def pickup_step(worker, state, now, kicked=False):
             log.exception("Pickup run failed")
             result = {"status": "error"}
         log.info("run %s: %s", slot, json.dumps(result, default=str)[:4000])
-        log.info("next run %s", next_slot_label(time.time()))
         return slot, result
     finally:
         stall_watchdog.end_run(state.dir)
 
 
 def run_now(worker, max_batches=8, work_dir=None):
-    """Owner-requested pickup outside the schedule: work through the whole
+    """Owner-requested pickup (even in the quiet window): work through the whole
     queue, one guest at a time, in batches of RUN_MAX_JOBS until a batch stops
     early (queue empty, claim refused or error). Does not touch last_slot."""
     directory = Path(work_dir or os.environ.get("AMY_WORKER_DIR", "/data/worker"))
@@ -427,9 +425,8 @@ def _mark_pickup(directory, now=None):
 
 
 def sweep_pickup(worker, work_dir):
-    """Fast intake sweep found due jobs: one normal pickup now, outside the
-    slot schedule. Same claim path, rules and per-job box lock as a scheduled
-    run; does not touch last_slot."""
+    """The queue poll found due jobs: one normal pickup now. Same claim path,
+    rules and per-job box lock as every pickup; does not touch last_slot."""
     directory = Path(work_dir)
     log.info("Sweep pickup starting")
     stall_watchdog.start_run(directory, "sweep")
@@ -453,21 +450,25 @@ def build_monitor(worker, work_dir):
         log.warning("In-worker monitor OFF (AMY_WORKER_MONITOR)")
         return None
     import worker_monitor
-    return worker_monitor.Monitor(worker.api, work_dir)
+    return worker_monitor.Monitor(worker.api, work_dir, pickup_allowed=pickup_allowed)
 
 
 def live_loop(worker, work_dir, loop=True, step=5, heartbeat=600, clock=time.time, sleep=time.sleep,
               monitor=None):
     """Short sleeps, recomputed from wall-clock time every step (the box VM can
     be paused mid-sleep), a kick file for an immediate pickup, a heartbeat.
-    `monitor` (worker_monitor.Monitor): fast intake sweep + self-health every
-    ~15 min and the stuck-sign-up audit every ~30 min, between pickups only."""
+    `monitor` (worker_monitor.Monitor) polls the queue every ~75 s and starts a
+    pickup the moment a job is due (never in the quiet window); it also runs
+    self-health and the stuck-sign-up audit (~30 min), between pickups only."""
     state = SlotState(work_dir)
     if monitor is not None:
-        log.info("Monitor on: intake sweep every %ss, audit every %ss (alerts via AMYI webhook)",
+        log.info("Monitor on: queue poll every %ss (instant pickup), audit every %ss (alerts via AMYI webhook)",
                  monitor.sweep_every, monitor.audit_every)
-    log.info("Pickup schedule (Phoenix): Mon-Wed %s; Thu-Sun %s; window :00-:%02d; next run %s",
-             sorted(MON_WED_HOURS), sorted(THU_SUN_HOURS), RUN_WINDOW_MIN - 1, next_slot_label(clock()))
+    else:
+        log.warning("In-worker monitor off: no instant pickup; only kick / run_now start pickups")
+    log.info("Pickup schedule (Phoenix): instant, queue polled every %ss, one job at a time; "
+             "quiet window Thu-Sun %d:00 AM-%d:00 AM (no pickups); next pickup %s",
+             getattr(monitor, "sweep_every", "-"), QUIET_START_HOUR, QUIET_END_HOUR, next_pickup_label(clock()))
     last_beat = 0.0
     while True:
         now = clock()
@@ -475,20 +476,34 @@ def live_loop(worker, work_dir, loop=True, step=5, heartbeat=600, clock=time.tim
             run_now(worker, work_dir=state.dir)
             now = clock()
         slot, result = pickup_step(worker, state, now, kicked=state.take_kick())
+        if slot is not None and monitor is not None:
+            monitor.last_sweep = clock()  # the poll just ran a full pickup
         if monitor is not None:
             try:
                 monitor.tick(lambda reason: sweep_pickup(worker, state.dir), now=clock())
             except Exception:  # noqa: BLE001
                 log.exception("Monitor tick failed")
         if not loop:
-            return result or {"status": "not_scheduled", "next": next_slot_label(now)}
+            return result or {"status": "not_scheduled", "next": next_pickup_label(now)}
         if now - last_beat >= heartbeat:
             last_beat = now
             ensure_browser()
-            log.info("heartbeat %s; last run %s; next run %s",
+            stats = monitor.poll_stats() if monitor is not None and hasattr(monitor, "poll_stats") else ""
+            log.info("heartbeat %s; %s; last pickup %s",
                      datetime.fromtimestamp(now, PHOENIX).strftime("%a %b %d %I:%M %p MST"),
-                     state.last() or "none", next_slot_label(now))
+                     ("quiet window, next pickup " + next_pickup_label(now)) if not pickup_allowed(now)
+                     else "polling" + (" (" + stats + ")" if stats else ""),
+                     last_pickup_label(state.dir))
         sleep(step)
+
+
+def last_pickup_label(directory):
+    try:
+        import worker_monitor
+        t = worker_monitor.read_last_pickup(directory)
+    except Exception:  # noqa: BLE001
+        t = None
+    return datetime.fromtimestamp(t, PHOENIX).strftime("%a %b %d %I:%M %p MST") if t else "none"
 
 
 def box_lock(ref):
