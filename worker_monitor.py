@@ -51,8 +51,14 @@ PHOENIX = ZoneInfo("America/Phoenix")
 SWEEP_SECONDS = int(os.environ.get("AMY_WORKER_SWEEP_SECONDS", "75"))
 EMPTY_PICKUP_BACKOFF_SECONDS = 600
 WARN_THROTTLE_SECONDS = 600
-AUDIT_SECONDS = int(os.environ.get("AMY_WORKER_AUDIT_SECONDS", "1800"))
-STUCK_QUEUED_SECONDS = 45 * 60
+AUDIT_SECONDS = int(os.environ.get("AMY_WORKER_AUDIT_SECONDS", "600"))
+# Progress health (Tom, Dec 5 2026): a job due and not picked up within 10
+# minutes (outside the quiet window) means the pipeline stopped moving.
+STUCK_QUEUED_SECONDS = 10 * 60
+QUEUE_ERROR_SECONDS = 10 * 60          # sweep reads failing this long -> alert
+CONFIRM_FAIL_ALERT_AT = 3              # confirmation-only retries before a person looks
+POSH_SILENCE_SECONDS = 3 * 3600        # Fri/Sat evening with no Posh sign-up this long
+POSH_WATCH_HOURS = (18, 24)            # Phoenix hours on Fri/Sat when sign-ups are expected
 LEASE_STALE_SECONDS = 30 * 60
 NEW_EXCEPTION_SECONDS = 26 * 3600
 DEDUPE_SECONDS = 6 * 3600
@@ -242,6 +248,9 @@ class Monitor:
         self.requeue_file = self.dir / "auto_requeue.json"
         self.alerts_file = self.dir / "alerts.jsonl"
         self.health_items = []
+        self.queue_error_since = None
+        self.queue_error_last = ""
+        self.active_file = self.dir / "alert_active.json"
 
     # -- schedule --
     def tick(self, run_pickup, now=None):
@@ -268,6 +277,33 @@ class Monitor:
             self._warned[key] = t
             log.warning(msg, *args)
 
+    def _queue_error(self, now, what):
+        if self.queue_error_since is None:
+            self.queue_error_since = now
+        self.queue_error_last = what
+
+    def system_health(self, jobs, now):
+        """Progress checks that are not about one job: queue API errors that
+        persist, and Posh sign-ups going silent on a Fri/Sat evening."""
+        items = []
+        if self.queue_error_since is not None and now - self.queue_error_since >= QUEUE_ERROR_SECONDS:
+            items.append(system_item("queue_api_errors",
+                                     f"AMY queue API reads failing for {int((now - self.queue_error_since) // 60)} min "
+                                     f"({self.queue_error_last}); no jobs can be picked up",
+                                     tried="worker keeps polling every 75 s", since=self.queue_error_since, now=now))
+        local = datetime.fromtimestamp(now, PHOENIX)
+        if local.weekday() in (4, 5) and POSH_WATCH_HOURS[0] <= local.hour < POSH_WATCH_HOURS[1]:
+            posh = [float(j.get("created") or 0) for j in jobs
+                    if (j.get("raw") or {}).get("posh") or str((j.get("raw") or {}).get("source", "")).lower() == "posh"]
+            last = max(posh, default=0.0)
+            if now - last >= POSH_SILENCE_SECONDS:
+                hrs = "never" if not last else f"{int((now - last) // 3600)} h ago"
+                items.append(system_item("posh_webhook_silent",
+                                         f"No Posh sign-up has reached the queue on a {local.strftime('%A')} evening "
+                                         f"(last one {hrs}); check the Posh webhook / Amy service",
+                                         since=last or now, now=now))
+        return items
+
     def poll_stats(self):
         return "%d polls, %d pickups since start" % (self.polls, self.pickups)
 
@@ -288,7 +324,9 @@ class Monitor:
             code, body = self.api.jobs(state, 100)
             if code != 200:
                 self._warn_once(f"read:{state}:{code}", "SWEEP queue read %s HTTP %s", state, code)
+                self._queue_error(now, f"HTTP {code}")
                 continue
+            self.queue_error_since = None
             for job in (body or {}).get("jobs") or []:
                 if float(job.get("due") or 0) <= now:
                     due.append(job)
@@ -326,6 +364,7 @@ class Monitor:
             due = self.due_jobs(now)
         except Exception as exc:  # noqa: BLE001
             self._warn_once("read_failed", "SWEEP queue read failed: %s", type(exc).__name__)
+            self._queue_error(now, type(exc).__name__)
             return {"status": "error"}
         self.polls += 1
         refs = [j.get("ref") for j in due]
@@ -365,7 +404,7 @@ class Monitor:
         last_pickup = read_last_pickup(self.dir)
         requeued = {k: v for k, v in _read_json(self.requeue_file, {}).items()
                     if now - float(v) < 7 * 86400}
-        items = list(self.health_items)
+        items = list(self.health_items) + self.system_health(jobs, now)
         for job in jobs:
             state, raw = job.get("state") or "", job.get("raw") or {}
             created = float(job.get("created") or now)
@@ -383,9 +422,24 @@ class Monitor:
                 after_pickup = last_pickup and last_pickup > created + 60
                 if age > STUCK_QUEUED_SECONDS or after_pickup:
                     why = ("still queued after a pickup started" if after_pickup
-                           else "queued more than 45 minutes")
+                           else "due and not picked up in 10+ minutes")
                     items.append(item(job, "unbooked_queued", why, now,
                                       tried="pickup/sweep ran" if after_pickup else "waiting for pickup"))
+            elif state == "retry":
+                info = (job.get("metadata") or {}).get("confirmation_retry") or {}
+                if int(info.get("count") or 0) >= CONFIRM_FAIL_ALERT_AT:
+                    items.append(item(job, "confirmation_failing",
+                                      f"booked, but the guest confirmation failed {info.get('count')} times "
+                                      f"({str(info.get('last_reason') or '')[:160]}); retrying, DO NOT rebook", now,
+                                      tried="confirmation-only retries with backoff", since=info.get("at") or updated))
+                    continue
+                due = float(job.get("due") or 0)
+                if due > now or NOT_POSTED_RE.search(reason):
+                    continue  # waiting on its backoff, or on a list that is not posted yet
+                start = self.effective_start(due)
+                if start <= now and now - start > STUCK_QUEUED_SECONDS:
+                    items.append(item(job, "retry_not_picked_up", "retry is due but no pickup took it in 10+ minutes",
+                                      now, tried="waiting for pickup", since=start))
             elif state in CLAIMED_STATES:
                 lease = job.get("lease_until")
                 if (lease and float(lease) < now) or now - updated > LEASE_STALE_SECONDS:
@@ -428,7 +482,22 @@ class Monitor:
         return [item(job, "worker_error_requeue_failed", job.get("reason"), now,
                      tried=f"auto-requeue refused (HTTP {code}: {str(err)[:200]})", since=job.get("updated"))]
 
+    def _recovered(self, items, now):
+        """System problems alerted earlier that are gone now -> one 'recovered'
+        note each (problems tied to a guest clear by being resolved)."""
+        active = _read_json(self.active_file, {})
+        current = {i["problem"] for i in items if i.get("state") == "worker"}
+        gone = [p for p in active if p not in current]
+        notes = [system_item("recovered:" + p, f"Recovered: {p.replace('_', ' ')} is OK again "
+                             f"(alerted {int((now - float(active[p])) // 60)} min ago)", now=now) for p in gone]
+        return notes, {p: v for p, v in active.items() if p in current}
+
     def _report(self, items, now):
+        notes, still = ([], {}) if self.dry_run else self._recovered(items, now)
+        if notes:
+            items = items + notes
+        if not self.dry_run:
+            _write_json(self.active_file, still)
         if not items:
             log.info("AUDIT clean: nothing stuck")
             return {"flagged": 0, "items": [], "sent": 0}
@@ -468,6 +537,11 @@ class Monitor:
             log.info("AUDIT alert delivered: %d item(s)", len(fresh))
         if ok is not False:   # failed delivery retries next audit; unconfigured is deduped
             self.dedupe.mark(fresh, now)
+            active = _read_json(self.active_file, {})
+            for i in fresh:
+                if i.get("state") == "worker" and not i["problem"].startswith("recovered:"):
+                    active.setdefault(i["problem"], now)
+            _write_json(self.active_file, active)
         return {"flagged": len(items), "items": items, "sent": len(fresh), "delivered": bool(ok)}
 
 
