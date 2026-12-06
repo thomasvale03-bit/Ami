@@ -13,6 +13,7 @@ import argparse
 import json
 import logging
 import os
+from pathlib import Path
 import re
 import sys
 import threading
@@ -351,6 +352,30 @@ def collect_scottsdale_door_orders(service, venue, tonight, cutoff=None, stats=N
             "order_number": order_no,
             "night": sd,
         })
+    # Gmail only holds the last ~14 days of signup mail, so a guest who signed
+    # up further ahead (Jeremy Diebert: Nov 9 for Riot House Dec 13) dropped off
+    # the door list. Add every queued sign-up for this venue whose EVENT date
+    # is tonight, whatever its signup age (Tom, Dec 5 2026).
+    for raw in _queue_door_signups(venue, tonight, cutoff):
+        sd = (raw.get("start_date") or "").strip()
+        order_no = ((raw.get("posh") or {}).get("order_number") or "").strip()
+        guest_email = (raw.get("email") or "").strip().lower()
+        dedupe_key = order_no or f"{guest_email}:{sd}"
+        if dedupe_key in seen_keys:
+            continue
+        seen_keys.add(dedupe_key)
+        w, m = (_int_or_zero(raw.get("female_count")), _int_or_zero(raw.get("male_count")))
+        if stats is not None:
+            stats["from_queue"] = stats.get("from_queue", 0) + 1
+        orders.append({
+            "name": (raw.get("name") or "").strip() or guest_email,
+            "email": guest_email,
+            "women": w,
+            "men": m,
+            "ticket": ((raw.get("posh") or {}).get("ticket") or "").strip(),
+            "order_number": order_no,
+            "night": sd,
+        })
     # A guest who bought on Posh and also filled in the website form is one
     # party: keep the Posh order, drop the website copy for the same email+night.
     posh_keys = {f"{o['email']}:{o['night']}" for o in orders if o["order_number"]}
@@ -358,6 +383,48 @@ def collect_scottsdale_door_orders(service, venue, tonight, cutoff=None, stats=N
     for o in orders:
         o.pop("night", None)
     return orders
+
+
+def _int_or_zero(value):
+    try:
+        return max(int(value or 0), 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _queue_door_signups(venue, tonight, cutoff=None):
+    """Sign-ups in the AMY queue for `venue` whose event date range covers
+    `tonight`, selected by event date (not signup age). Read-only; never
+    creates the queue file. Jobs closed as duplicates/test are skipped;
+    sign-ups that arrived after `cutoff` are left for the next list."""
+    try:
+        import queue_service
+        path = Path(os.environ.get("AMY_QUEUE_DIR", "/data/queue")) / "queue.sqlite3"
+        if not path.exists():
+            return []
+        rows = queue_service.store().all_jobs()
+    except Exception:  # noqa: BLE001 - the door list must still go out from Gmail
+        log.exception("Scottsdale door list: queue read failed; using Gmail only")
+        return []
+    night = tonight.isoformat()
+    cutoff_ts = cutoff.timestamp() if cutoff is not None else None
+    out = []
+    for row in rows:
+        raw = row.get("raw") or {}
+        reason = (row.get("reason") or "").lower()
+        if row.get("state") == "closed" and ("duplicate" in reason or "test" in reason):
+            continue
+        if cutoff_ts is not None and float(row.get("created") or 0) > cutoff_ts:
+            continue
+        sd = (raw.get("start_date") or "").strip()
+        ed = (raw.get("end_date") or sd).strip()
+        if not sd or not (sd <= night <= ed):
+            continue
+        ev = ((raw.get("posh") or {}).get("event_name") or "").strip()
+        if rules.scottsdale_venue([ev] + list(raw.get("venues") or [])) != venue:
+            continue
+        out.append(raw)
+    return out
 
 
 def scottsdale_door_list_preview(service, night):
