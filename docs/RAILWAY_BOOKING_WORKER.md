@@ -7,9 +7,12 @@ service's authenticated HTTPS API (`/queue/*`, `/send-branded`).
 ## Pickup schedule (Thomas, Dec 5 2026, America/Phoenix): instant pickup
 * The worker polls the queue every ~75 s (`AMY_WORKER_SWEEP_SECONDS`, default 75;
   two cheap GETs: queued + retry jobs due) and starts a pickup the moment a job is
-  due, any day, any hour, EXCEPT the quiet window **Thu-Sun 1:00-9:59 AM Phoenix**
-  (no polling, no pickups; jobs that arrive then start at 10:00 AM). Mon-Wed has no
-  quiet window. This replaces the Nov 9 slot schedule and the 15-minute sweep.
+  due, any day, any hour, EXCEPT the quiet window **Thu-Sun from 1:00 AM Pacific
+  until 10:00 AM Phoenix** (no polling, no pickups; jobs that arrive then start at
+  10:00 AM Phoenix). 1:00 AM America/Los_Angeles is converted via zoneinfo, so the
+  window opens at 2:00 AM Phoenix in winter (PST) and 1:00 AM Phoenix in summer
+  (PDT). Mon-Wed has no quiet window. This replaces the Nov 9 slot schedule and
+  the 15-minute sweep.
 * An empty poll launches no browser and logs nothing; idle shows only in the 10-min
   heartbeat. A pickup that handled 0 of the due jobs backs the poll off for 10 min.
   A "retry" job (list not posted / closed) is due at the next top of the hour, as before.

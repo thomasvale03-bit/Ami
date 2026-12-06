@@ -174,6 +174,9 @@ def test_poll_runs_on_monday_night_and_thursday_midnight(tmp_path):
     m2, _ = mon(tmp_path, FakeApi([job("q2", "queued")]), pickup_allowed=bw.pickup_allowed)
     m2.tick(lambda r: runs.append(r) or {"handled": 1}, ts(2026, 12, 4, 0, 30))  # Fri 12:30 AM, still open
     assert runs == ["sweep", "sweep"]
+    m3, _ = mon(tmp_path, FakeApi([job("q3", "queued")]), pickup_allowed=bw.pickup_allowed)
+    m3.tick(lambda r: runs.append(r) or {"handled": 1}, ts(2026, 12, 4, 1, 30))  # Fri 1:30 AM MST = 12:30 AM PST, still open
+    assert runs == ["sweep", "sweep", "sweep"]
 
 
 def test_empty_pickup_backs_off_ten_minutes(tmp_path):

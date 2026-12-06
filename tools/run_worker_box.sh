@@ -3,9 +3,10 @@
 # Usage: tools/run_worker_box.sh start|stop|status|ensure|kick
 #   ensure = start only if not running (safe to call from a routine after a box restart)
 #   kick   = ensure running, then ask for an immediate pickup unless it is the quiet
-#            window (Thu-Sun 1-10 AM Phoenix). The worker itself polls the queue every
-#            ~75 s and starts a pickup as soon as a job is due (instant pickup), so a
-#            kick only skips the wait. A pickup with nothing due is a cheap no-op.
+#            window (Thu-Sun 1 AM Pacific-10 AM Phoenix). The worker itself polls the
+#            queue every ~75 s and starts a pickup as soon as a job is due (instant
+#            pickup), so a kick only skips the wait. A pickup with nothing due is a
+#            cheap no-op.
 #   run-now = owner-requested pickup outside the schedule: works the whole queue
 #            (batches of 25, one guest at a time). Only when Thomas asks.
 # Secrets are read from files (never put on the command line):
@@ -80,7 +81,7 @@ kick() {
     mkdir -p "$DATA" && touch "$DATA/kick"
     echo "worker pid $(cat "$PIDFILE"): pickup requested (runs within 5 s)"
   else
-    echo "worker pid $(cat "$PIDFILE"): quiet window (Thu-Sun 1-10 AM); next pickup $(cd "$REPO" && python3 -c 'import time,booking_worker as b; print(b.next_pickup_label(time.time()))')"
+    echo "worker pid $(cat "$PIDFILE"): quiet window (Thu-Sun 1 AM Pacific-10 AM Phoenix); next pickup $(cd "$REPO" && python3 -c 'import time,booking_worker as b; print(b.next_pickup_label(time.time()))')"
   fi
 }
 

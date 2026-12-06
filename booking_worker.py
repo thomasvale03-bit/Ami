@@ -291,23 +291,42 @@ def drais_offset():
 # --- Pickup schedule (Thomas, Dec 5 2026; America/Phoenix) ---------------------
 # Instant pickup: the in-worker monitor polls the queue every SWEEP_SECONDS
 # (~75 s, worker_monitor.py) and starts a pickup as soon as a due queued/retry
-# job exists, any day, any hour, EXCEPT the quiet window Thu-Sun 1:00 AM-9:59 AM
-# Phoenix (lists are dead then; nothing is polled or started). Mon-Wed has no
-# quiet window. Jobs that arrive in the quiet window start at 10:00 AM. A
-# pickup claims ONE job at a time back to back until the queue is empty (at
-# most RUN_MAX_JOBS), so every job keeps its own one-hour lease. This replaces
-# the Nov 9 slot schedule (every 3 h Mon-Wed; 10/12/2/4 then hourly 6 PM-12 AM
-# Thu-Sun) and the 15-minute sweep. The night-ends-1-AM-Pacific rule (PR #130)
-# lives in the booking rules, not here, and is unchanged.
-QUIET_DAYS = frozenset({3, 4, 5, 6})          # Thu, Fri, Sat, Sun (Python weekday)
-QUIET_START_HOUR, QUIET_END_HOUR = 1, 10      # 1:00 AM up to (not including) 10:00 AM
+# job exists, any day, any hour, EXCEPT the quiet window Thu-Sun from 1:00 AM
+# Pacific until 10:00 AM Phoenix (lists are dead then; nothing is polled or
+# started). 1:00 AM America/Los_Angeles is converted via zoneinfo, so the
+# window opens at 2:00 AM Phoenix in winter (PST) and 1:00 AM Phoenix in
+# summer (PDT). Mon-Wed has no quiet window. Jobs that arrive in the quiet
+# window start at 10:00 AM Phoenix. A pickup claims ONE job at a time back to
+# back until the queue is empty (at most RUN_MAX_JOBS), so every job keeps its
+# own one-hour lease. This replaces the Nov 9 slot schedule and the 15-minute
+# sweep. The night-ends-1-AM-Pacific rule (PR #130) lives in the booking
+# rules, not here, and is unchanged: the quiet window starts at the same 1 AM
+# Pacific cutoff so a still-current night is never treated as over.
+QUIET_DAYS = frozenset({3, 4, 5, 6})          # Thu, Fri, Sat, Sun (Phoenix weekday)
+QUIET_START_PACIFIC_HOUR = 1                  # 1:00 AM America/Los_Angeles
+QUIET_END_HOUR = 10                           # 10:00 AM Phoenix (exclusive end is 10:00)
 RUN_MAX_JOBS = 25
 
 
-def pickup_allowed(ts):
-    """True when a pickup may start at ts (anything except Thu-Sun 1-10 AM Phoenix)."""
+def quiet_bounds(ts):
+    """Start (1:00 AM Pacific) and end (10:00 AM Phoenix) of the quiet window
+    on the Phoenix civil date of ts, as POSIX timestamps. 1 AM Pacific is
+    built with ZoneInfo('America/Los_Angeles') so DST is applied correctly
+    (2:00 AM Phoenix in PST, 1:00 AM Phoenix in PDT)."""
     local = datetime.fromtimestamp(ts, PHOENIX)
-    return not (local.weekday() in QUIET_DAYS and QUIET_START_HOUR <= local.hour < QUIET_END_HOUR)
+    start = datetime(local.year, local.month, local.day, QUIET_START_PACIFIC_HOUR, 0, tzinfo=VEGAS)
+    end = local.replace(hour=QUIET_END_HOUR, minute=0, second=0, microsecond=0)
+    return start.timestamp(), end.timestamp()
+
+
+def pickup_allowed(ts):
+    """True when a pickup may start at ts. Quiet on Thu-Sun from 1:00 AM
+    Pacific until 10:00 AM Phoenix (2-10 AM Phoenix in PST, 1-10 AM in PDT)."""
+    local = datetime.fromtimestamp(ts, PHOENIX)
+    if local.weekday() not in QUIET_DAYS:
+        return True
+    start, end = quiet_bounds(ts)
+    return not (start <= ts < end)
 
 
 def next_pickup_label(ts):
@@ -367,7 +386,7 @@ def pickup_step(worker, state, now, kicked=False):
     if not kicked:
         return None, None
     if not pickup_allowed(now):
-        log.info("kick ignored: %s is in the quiet window (Thu-Sun 1-10 AM); pickups resume %s",
+        log.info("kick ignored: %s is in the quiet window (Thu-Sun 1 AM Pacific-10 AM Phoenix); pickups resume %s",
                  datetime.fromtimestamp(now, PHOENIX).strftime("%a %I:%M %p"), next_pickup_label(now))
         return None, None
     slot = datetime.fromtimestamp(now, PHOENIX).strftime("%Y-%m-%dT%H:%M")
@@ -467,8 +486,8 @@ def live_loop(worker, work_dir, loop=True, step=5, heartbeat=600, clock=time.tim
     else:
         log.warning("In-worker monitor off: no instant pickup; only kick / run_now start pickups")
     log.info("Pickup schedule (Phoenix): instant, queue polled every %ss, one job at a time; "
-             "quiet window Thu-Sun %d:00 AM-%d:00 AM (no pickups); next pickup %s",
-             getattr(monitor, "sweep_every", "-"), QUIET_START_HOUR, QUIET_END_HOUR, next_pickup_label(clock()))
+             "quiet window Thu-Sun 1:00 AM Pacific-10:00 AM Phoenix (no pickups); next pickup %s",
+             getattr(monitor, "sweep_every", "-"), next_pickup_label(clock()))
     last_beat = 0.0
     while True:
         now = clock()

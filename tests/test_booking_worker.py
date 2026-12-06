@@ -387,18 +387,48 @@ def test_pickup_allowed_all_day_mon_wed(day):
     assert all(bw.pickup_allowed(_ts(2026, 11, day, h, m)) for h in range(24) for m in (0, 30, 59))
 
 
-@pytest.mark.parametrize('day', [12, 13, 14, 15])  # Thu-Sun Nov 12-15 2026: quiet 1:00-9:59 AM
-def test_pickup_quiet_window_thu_sun(day):
+@pytest.mark.parametrize('day', [12, 13, 14, 15])  # Thu-Sun Nov 12-15 2026: PST, quiet 2:00-9:59 AM Phoenix
+def test_pickup_quiet_window_thu_sun_winter(day):
     quiet = {h for h in range(24) if not bw.pickup_allowed(_ts(2026, 11, day, h, 0))}
-    assert quiet == set(range(1, 10))
-    assert bw.pickup_allowed(_ts(2026, 11, day, 0, 59)) and not bw.pickup_allowed(_ts(2026, 11, day, 1, 0))
+    assert quiet == set(range(2, 10))
+    assert bw.pickup_allowed(_ts(2026, 11, day, 1, 59)) and not bw.pickup_allowed(_ts(2026, 11, day, 2, 0))
     assert not bw.pickup_allowed(_ts(2026, 11, day, 9, 59)) and bw.pickup_allowed(_ts(2026, 11, day, 10, 0))
+
+
+@pytest.mark.parametrize('day', [9, 10, 11, 12])  # Thu-Sun Jul 9-12 2026: PDT, quiet 1:00-9:59 AM Phoenix
+def test_pickup_quiet_window_thu_sun_summer(day):
+    quiet = {h for h in range(24) if not bw.pickup_allowed(_ts(2026, 7, day, h, 0))}
+    assert quiet == set(range(1, 10))
+    assert bw.pickup_allowed(_ts(2026, 7, day, 0, 59)) and not bw.pickup_allowed(_ts(2026, 7, day, 1, 0))
+    assert not bw.pickup_allowed(_ts(2026, 7, day, 9, 59)) and bw.pickup_allowed(_ts(2026, 7, day, 10, 0))
+
+
+def test_quiet_window_starts_at_1am_pacific_via_zoneinfo():
+    """Start hour is 1 AM America/Los_Angeles converted to Phoenix, not a month table."""
+    from zoneinfo import ZoneInfo
+    pacific = ZoneInfo("America/Los_Angeles")
+    # Winter: 1 AM PST = 2 AM Phoenix. Summer: 1 AM PDT = 1 AM Phoenix.
+    # DST 2026: starts Sun Mar 8, ends Sun Nov 1.
+    def start_hour(y, mo, d):
+        return datetime(y, mo, d, 1, 0, tzinfo=pacific).astimezone(q.PHOENIX).hour
+    assert start_hour(2026, 11, 13) == 2 and start_hour(2026, 7, 10) == 1
+    assert start_hour(2026, 3, 8) == 2   # spring-forward Sunday, still PST at 1 AM
+    assert start_hour(2026, 11, 1) == 1  # fall-back Sunday, first 1 AM is still PDT
+    # And pickup_allowed agrees with that converted hour (Thu-Sun only).
+    assert bw.pickup_allowed(_ts(2026, 11, 13, start_hour(2026, 11, 13) - 1, 59))
+    assert not bw.pickup_allowed(_ts(2026, 11, 13, start_hour(2026, 11, 13), 0))
+    assert bw.pickup_allowed(_ts(2026, 7, 10, start_hour(2026, 7, 10) - 1, 59))
+    assert not bw.pickup_allowed(_ts(2026, 7, 10, start_hour(2026, 7, 10), 0))
+    assert bw.pickup_allowed(_ts(2026, 3, 8, 1, 59)) and not bw.pickup_allowed(_ts(2026, 3, 8, 2, 0))
+    assert bw.pickup_allowed(_ts(2026, 11, 1, 0, 59)) and not bw.pickup_allowed(_ts(2026, 11, 1, 1, 0))
 
 
 def test_next_pickup_label():
     assert bw.next_pickup_label(_ts(2026, 11, 13, 3, 30)) == 'Fri Nov 13 10:00 AM MST'
+    assert bw.next_pickup_label(_ts(2026, 11, 13, 1, 30)) == 'now'  # winter: still before 1 AM Pacific
     assert bw.next_pickup_label(_ts(2026, 11, 13, 10, 0)) == 'now'
     assert bw.next_pickup_label(_ts(2026, 11, 16, 3, 30)) == 'now'  # Monday
+    assert bw.next_pickup_label(_ts(2026, 7, 10, 1, 30)) == 'Fri Jul 10 10:00 AM MST'  # summer quiet
 
 
 def test_run_pickup_clears_queue_one_job_at_a_time(tmp_path):
