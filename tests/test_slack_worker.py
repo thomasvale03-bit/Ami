@@ -319,13 +319,44 @@ class WatcherTest(unittest.TestCase):
         self.assertTrue(any('picking up again' in t for t in w.poll()))
 
     def test_no_stall_when_paused_or_outside_schedule(self):
-        # Thu 5 AM: Thu-Sun has no pickups 1-10 AM, last slot was midnight.
+        # Thu 5 AM (winter): quiet since 2 AM Phoenix; a job that became due at 4 AM waits until 10 AM.
         thu5 = datetime(2026, 11, 19, 5, 0, tzinfo=PHX).timestamp()
         jobs = [job('q', 'queued', attempts=0, due=thu5 - 3600), job('d', 'done', updated=thu5 - 4.5 * 3600)]
         h = health.assess(jobs, {'worker_claims': True}, thu5)
         self.assertIsNone(h['stalled_slot'])
         h = health.assess(jobs, {'worker_claims': True, 'claims_paused': True}, NOW + 3000)
         self.assertIsNone(h['stalled_slot'])
+
+    def test_no_stall_at_winter_1am_phoenix_before_1am_pacific(self):
+        # Thu 1:30 AM MST = 12:30 AM PST: the night is still current, pickups are allowed,
+        # but a job due only 10 minutes ago has not yet used up the 45-min grace.
+        thu130 = datetime(2026, 11, 19, 1, 30, tzinfo=PHX).timestamp()
+        jobs = [job('q', 'queued', attempts=0, due=thu130 - 10 * 60),
+                job('d', 'done', updated=thu130 - 4 * 3600)]
+        h = health.assess(jobs, {'worker_claims': True}, thu130)
+        self.assertIsNone(h['stalled_slot'])
+        self.assertIsNotNone(h['next_slot'])
+        self.assertLessEqual(h['next_slot'], thu130 + 60)
+
+    def test_no_stall_in_summer_quiet_window_after_1am_pacific(self):
+        # Thu Jul 9 2026 1:30 AM Phoenix = 1:30 AM PDT: already quiet. A job due at
+        # 12:30 AM had only 30 min of allowed time, less than grace, so no false alarm.
+        thu130 = datetime(2026, 7, 9, 1, 30, tzinfo=PHX).timestamp()
+        jobs = [job('q', 'queued', attempts=0, due=thu130 - 3600),
+                job('d', 'done', updated=thu130 - 4 * 3600)]
+        h = health.assess(jobs, {'worker_claims': True}, thu130)
+        self.assertIsNone(h['stalled_slot'])
+        nxt = datetime(2026, 7, 9, 10, 0, tzinfo=PHX).timestamp()
+        self.assertEqual(h['next_slot'], nxt)
+
+    def test_stall_after_grace_once_pickups_are_allowed(self):
+        # Wed 3:50 PM, job due since noon, last activity 11 AM: missed instant pickup.
+        at = NOW + 50 * 60
+        jobs = [job('q', 'queued', attempts=0, due=NOW - 3 * 3600),
+                job('d', 'done', updated=NOW - 4 * 3600)]
+        h = health.assess(jobs, {'worker_claims': True}, at)
+        self.assertIsNotNone(h['stalled_slot'])
+        self.assertLessEqual(h['stalled_slot'], at - 45 * 60)
 
 
 class RouterTest(unittest.TestCase):

@@ -9,8 +9,8 @@ problem is found.
     the slot schedule): queued jobs and retry jobs whose due time has passed ->
     run a normal pickup right away. Two cheap GETs when idle, no browser, no
     log line (idle shows only in the 10-min heartbeat). Paused during the quiet
-    window Thu-Sun 1-10 AM Phoenix (no API calls at all). A pickup that
-    handled nothing backs the poll off for 10 min so a refused claim cannot spin.
+    window Thu-Sun 1 AM Pacific-10 AM Phoenix (no API calls at all). A pickup
+    that handled nothing backs the poll off for 10 min so a refused claim cannot spin.
   * self-health (with the sweep): CDP port down and no run in progress ->
     relaunch Chrome; flag a browser that will not come back.
   * stuck-sign-up audit (~30 min): one GET of the whole queue, then flags
