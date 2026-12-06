@@ -83,6 +83,8 @@ LABEL_TO_FIELD = {
     "venues": "venues",
     "promoter first name": "promoter_first",
     "promoter last name": "promoter_last",
+    "promoter email": "promoter_email",
+    "promoter phone": "promoter_phone",
     "additional comments": "comments",
     "authorization accepted": "authorization",
     "originating page": "originating_page",
@@ -90,6 +92,7 @@ LABEL_TO_FIELD = {
     "submission date": "submitted_at",
     "source": "source",  # GuestlistGo form notices: "Source: guestlistgo"
     "ref": "form_ref",
+    "nightly plan": "itinerary",  # one request, many nights (request_plan.py)
 }
 
 LINE_RE = re.compile(r"^[ \t]*([A-Za-z][A-Za-z \t\(\)/\-]*?)[ \t]*:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
@@ -277,6 +280,9 @@ def _parse_confirmation(body, subject="", sent=None):
         if sv not in venues and (
             re.search(re.escape(sv), combined, re.I)
             or (sv == "Riot House" and "riothouse" in combined.lower())
+            or (sv == "El Hefe" and "elhefe" in combined.lower())
+            or (sv == "Cake Nightclub" and re.search(r"\bcake\b", combined, re.I))
+            or (sv == "Maya Dayclub" and re.search(r"\bmaya\b", combined, re.I))
         ):
             venues.append(sv)
 
@@ -484,6 +490,22 @@ def parse_request(message_id, body_text):
     else:
         fields["venues"] = []
 
+    # One date-range request = one job (Thomas, Nov 19 2026). A "Nightly plan"
+    # line names the venue(s) per date; it never guesses on a bad line.
+    if fields.get("itinerary"):
+        import request_plan
+        try:
+            plan = request_plan.parse_plan(fields["itinerary"])
+        except ValueError as exc:
+            fields.pop("itinerary", None)
+            fields["_action_needed"] = (f"Nightly plan could not be read ({exc}).",
+                                        "Check the request and book the nights by hand.")
+        else:
+            fields["itinerary"] = plan
+            for v in request_plan.plan_venues(plan):
+                if v not in fields["venues"]:
+                    fields["venues"].append(v)
+
     missing = [f for f in ("email", "start_date", "end_date") if not fields.get(f)]
     if missing:
         fields["_missing_required"] = missing
@@ -514,15 +536,38 @@ def set_labels(service, message_id, label_ids, add=(), remove=()):
     ).execute()
 
 
-def build_message(to, subject, body, sender, cc=None, message_id=None, attachments=None, html=None,
+# Synthetic Message-ID style ids (pm-web-<ref>-<date>@..., gg-web-...) are
+# never mailboxes. Nov 21 2026: a positional-arg shift (bcc inserted before
+# message_id) made send_once BCC its Message-ID, so Zoho bounced 550 5.1.1.
+SYNTHETIC_ADDR_RE = re.compile(r"^\s*<?(pm|gg)-web-[^@\s]*@", re.I)
+
+
+def _real_recipients(value, message_id=None):
+    """Drop synthetic ids (and the message's own Message-ID) from a recipient
+    header value; real addresses pass through unchanged."""
+    if not value:
+        return value
+    mid = (message_id or "").strip("<> ").lower()
+    keep = [a.strip() for a in str(value).split(",")
+            if a.strip() and not SYNTHETIC_ADDR_RE.match(a) and a.strip("<> ").lower() != mid]
+    return ", ".join(keep) or None
+
+
+def build_message(to, subject, body, sender, cc=None, *, bcc=None, message_id=None, attachments=None, html=None,
                   headers=None, inline_images=None, from_name="Playmaker Entertainment"):
     """attachments: list of file paths to attach (images). html: optional
-    text/html alternative; body stays as the plain-text fallback."""
+    text/html alternative; body stays as the plain-text fallback.
+    Everything after cc is keyword-only so a Message-ID can never land in Bcc."""
+    if not _real_recipients(to, message_id):
+        raise ValueError("refusing to send to a synthetic id")
+    cc, bcc = _real_recipients(cc, message_id), _real_recipients(bcc, message_id)
     msg = EmailMessage()
     msg["From"] = f"{from_name} <{sender}>"
     msg["To"] = to
     if cc:
         msg["Cc"] = cc
+    if bcc:
+        msg["Bcc"] = bcc
     msg["Subject"] = subject
     if message_id:
         msg["Message-ID"] = f"<{message_id}>"
@@ -599,23 +644,53 @@ def _branded_sent_path():
     return os.path.join(d, "branded_sent.json") if d else ""
 
 
+# Pre-Oct-24 Zoho SMTP confirmations (sent before branded_sent.json was added)
+# so Railway's send_follow_ups() catches them 7 days after their last night.
+_SEED_BRANDED_CONFIRMATIONS = [
+    {"to": "rkickbush5@gmail.com", "subject": "Added: OMNIA Nightclub — Tue Oct 20", "kind": "confirmation",
+     "first_name": "Raina", "venues": ["OMNIA Nightclub"], "last_night": "2026-10-20", "ts": 1760980000},
+    {"to": "nagar@aucegypt.edu", "subject": "Added: OMNIA Nightclub — Tue Oct 20", "kind": "confirmation",
+     "first_name": "Ahmed", "venues": ["OMNIA Nightclub"], "last_night": "2026-10-20", "ts": 1760980001},
+    {"to": "paxishere@gmail.com", "subject": "Added: OMNIA Nightclub — Tue Oct 20", "kind": "confirmation",
+     "first_name": "Ahmed", "venues": ["OMNIA Nightclub"], "last_night": "2026-10-20", "ts": 1760980002},
+    {"to": "anthonylsilva6@gmail.com", "subject": "Added: OMNIA Nightclub — Tue Oct 20", "kind": "confirmation",
+     "first_name": "Anthony", "venues": ["OMNIA Nightclub"], "last_night": "2026-10-20", "ts": 1760980003},
+    {"to": "kleiffmanzano@outlook.com", "subject": "Added: OMNIA Nightclub — Tue Oct 20", "kind": "confirmation",
+     "first_name": "Kleiff", "venues": ["OMNIA Nightclub"], "last_night": "2026-10-20", "ts": 1760980004},
+    {"to": "edwardbroom@hotmail.co.uk", "subject": "You're on the Playmaker Entertainment guest list", "kind": "confirmation",
+     "first_name": "Ed", "venues": ["TAO Nightclub"], "last_night": "2026-10-21", "ts": 1761060000},
+    {"to": "haroldrogers2024@yahoo.com", "subject": "You're on the Playmaker Entertainment guest list", "kind": "confirmation",
+     "first_name": "Harold", "venues": ["Marquee Nightclub"], "last_night": "2026-10-21", "ts": 1761060001},
+    {"to": "croom_chelsea@yahoo.com", "subject": "Added: Marquee Dayclub — Thu Oct 22", "kind": "confirmation",
+     "first_name": "Chelsea", "venues": ["Marquee Dayclub"], "last_night": "2026-10-22", "ts": 1761150000},
+    {"to": "marnb932@gmail.com", "subject": "You're on the Playmaker Entertainment guest list", "kind": "confirmation",
+     "first_name": "Martin", "venues": ["Marquee Nightclub"], "last_night": "2026-10-24", "ts": 1761320000},
+    {"to": "affanshadab669@gmail.com", "subject": "Added: Almost Famous — Sat Oct 24", "kind": "confirmation",
+     "first_name": "Sam", "venues": ["Riot House", "Almost Famous"], "last_night": "2026-10-24", "ts": 1761320001},
+    {"to": "seesevens@gmail.com", "subject": "Added: Almost Famous — Sat Oct 24", "kind": "confirmation",
+     "first_name": "there", "venues": ["Almost Famous"], "last_night": "2026-10-24", "ts": 1761320002},
+]
+
+
 def _load_branded_sent():
     import json
     path = _branded_sent_path()
     if path:
+        data = []
         try:
             with open(path) as fh:
-                data = json.load(fh)
-            if isinstance(data, list):
-                return data
+                loaded = json.load(fh)
+            if isinstance(loaded, list):
+                data = loaded
         except FileNotFoundError:
             pass
         except Exception:  # noqa: BLE001
             log.exception("Ignoring unreadable branded_sent log %s", path)
+        return list(_SEED_BRANDED_CONFIRMATIONS) + data
     return []
 
 
-def record_branded_sent(to, subject, body=""):
+def record_branded_sent(to, subject, body="", message_id=None):
     """Persist a /send-branded send (e.g. Zoho SMTP, which bypasses Gmail Sent)
     so already_sent() and send_follow_ups() never duplicate it, and confirmations
     sent via Zoho are also visible to recent_confirmations()."""
@@ -629,6 +704,11 @@ def record_branded_sent(to, subject, body=""):
         return
     subj = (subject or "").strip()
     entry = {"to": addr, "subject": subj, "ts": int(time.time())}
+    if message_id:
+        entry["id"] = str(message_id)
+    # Order IDs the email listed, so a later duplicate check can tell a true
+    # repeat from a new order on the same night (Nov 16 2026).
+    entry["order_ids"] = sorted(set(re.findall(r"Order ID ([0-9A-Za-z-]{6,})", body or "")))
     sl = subj.lower()
     if (CONFIRMATION_SUBJECT_CONCIERGE.lower() in sl
             or CONFIRMATION_SUBJECT_POST_SIGNUP.lower() in sl
@@ -650,6 +730,26 @@ def record_branded_sent(to, subject, body=""):
         log.exception("Could not save branded_sent log %s", path)
 
 
+def _branded_sent_entry(query):
+    """The latest persisted /send-branded entry matching query, else None."""
+    q = query or ""
+    m_to = re.search(r"\bto:([^\s)]+)", q, re.I)
+    if not m_to:
+        return None
+    addr = m_to.group(1).strip().strip('"').lower()
+    ql = q.lower()
+    is_followup = "hope you had fun" in ql or "until next time" in ql or "see you next time" in ql
+    m_sub = re.search(r'subject:"([^"]+)"', q, re.I)
+    found = None
+    for entry in _load_branded_sent():
+        if (entry.get("to") or "").lower() != addr:
+            continue
+        esub = entry.get("subject") or ""
+        if (is_followup and esub.lower().startswith("hope you had fun")) or (m_sub and esub == m_sub.group(1)):
+            found = entry
+    return found
+
+
 def _branded_sent_matches(query):
     """True if query matches a pre-seeded or persisted /send-branded email."""
     q = query or ""
@@ -661,16 +761,36 @@ def _branded_sent_matches(query):
     is_followup = "hope you had fun" in ql or "until next time" in ql or "see you next time" in ql
     if is_followup and addr in _SEED_FOLLOWUP_RECIPIENTS:
         return True
-    for entry in _load_branded_sent():
-        if (entry.get("to") or "").lower() != addr:
-            continue
-        esub = entry.get("subject") or ""
-        if is_followup and esub.lower().startswith("hope you had fun"):
-            return True
-        m_sub = re.search(r'subject:"([^"]+)"', q, re.I)
-        if m_sub and esub == m_sub.group(1):
-            return True
-    return False
+    return _branded_sent_entry(query) is not None
+
+
+def prior_sent(service, query):
+    """Find the earlier email that already_sent(query) matched, so a duplicate
+    send can still be completed with a real receipt reference.
+
+    Returns {"id", "source", ...} or None. Gmail Sent hits give the Gmail
+    message id ("gmail:<id>"). Zoho sends logged in branded_sent.json give the
+    logged Message-ID, or "branded-log:<to>:<ts>" for entries logged before
+    message ids were recorded (Nov 16 2026)."""
+    try:
+        resp = service.users().messages().list(userId="me", q=f"in:sent {query}", maxResults=1).execute()
+        msgs = (resp or {}).get("messages") or []
+        if msgs and msgs[0].get("id"):
+            try:
+                body = get_plain_text_body(service, msgs[0]["id"]) or ""
+                order_ids = sorted(set(re.findall(r"Order ID ([0-9A-Za-z-]{6,})", body)))
+            except Exception:  # noqa: BLE001
+                order_ids = None
+            return {"id": "gmail:" + str(msgs[0]["id"]), "source": "gmail_sent", "order_ids": order_ids}
+    except Exception:  # noqa: BLE001
+        log.exception("prior_sent Gmail lookup failed")
+    entry = _branded_sent_entry(query)
+    if entry:
+        return {"id": entry.get("id") or f"branded-log:{entry.get('to')}:{entry.get('ts')}",
+                "source": "branded_log", "subject": entry.get("subject"), "ts": entry.get("ts"),
+                # None = logged before order IDs were recorded (unknown coverage).
+                "order_ids": entry.get("order_ids")}
+    return None
 
 
 def already_sent(service, query):
@@ -699,7 +819,7 @@ def send_once(service, message_id, to, subject, body, sender, cc=None, dedupe_qu
         return False
     service.users().messages().send(
         userId="me",
-        body=build_message(to, subject, body, sender, cc, message_id, attachments=attachments, html=html,
+        body=build_message(to, subject, body, sender, cc, message_id=message_id, attachments=attachments, html=html,
                            headers=headers, inline_images=inline_images),
     ).execute()
     return True

@@ -133,3 +133,14 @@ class ZohoPath(unittest.TestCase):
         with mock.patch.object(pw, "_zoho_send", side_effect=TimeoutError("t")):
             code, r = pw.send_branded(g, dict(self.P), _sleep=lambda s: None)
         self.assertEqual((code, r["via"], r["id"]), (200, "gmail", "gm123")); self.assertEqual(len(g.sent), 1)
+
+    @mock.patch.dict(os.environ, {"ZOHO_SMTP_USER": "info@playmakerentertainment.com", "ZOHO_SMTP_PASSWORD": "p"})
+    def test_zoho_passes_bcc_and_still_dedupes(self):
+        g = FakeGmail()
+        payload = dict(self.P, bcc="team@playmakerentertainment.com")
+        with mock.patch.object(pw, "_zoho_send", return_value="mid1") as z:
+            code, r = pw.send_branded(g, payload, _sleep=lambda s: None)
+            self.assertEqual((code, r["via"], r["id"]), (200, "zoho", "mid1"))
+            self.assertEqual(z.call_args.kwargs["bcc"], "team@playmakerentertainment.com")
+            self.assertEqual(pw.send_branded(g, payload)[1], "duplicate (already in Sent)")
+        self.assertEqual(z.call_count, 1); self.assertEqual(g.sent, [])

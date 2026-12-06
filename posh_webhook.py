@@ -73,30 +73,39 @@ def signature_header_names(headers):
 
 # --- date logic -------------------------------------------------------------
 
+def _time_text(value):
+    """String form of a payload time, which may already be a datetime."""
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return value or ""
+
+
 def _wall_clock(value):
     """Posh event times: by default read the clock time as Las Vegas wall
     time, ignoring the 'Z' (what real Zapier orders showed: a 10:30 PM show
     arrives as T22:30Z). Set POSH_EVENT_START_IS_UTC=true if the webhook
     turns out to send true UTC."""
-    if not value:
+    text = _time_text(value)
+    if not text:
         return None
     try:
         if os.environ.get("POSH_EVENT_START_IS_UTC", "").strip().lower() in ("1", "true", "yes"):
-            dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+            dt = datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=timezone.utc)
             return dt.astimezone(VEGAS).replace(tzinfo=None)
-        return datetime.fromisoformat(value.strip()[:19])
+        return datetime.fromisoformat(text.strip()[:19])
     except ValueError:
         return None
 
 
 def _instant_in_vegas(value):
     """date_purchased is a real timestamp (UTC 'Z') -> naive Vegas time."""
-    if not value:
+    text = _time_text(value)
+    if not text:
         return None
     try:
-        dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
     except ValueError:
         return None
     if dt.tzinfo is None:
@@ -138,7 +147,27 @@ def date_from_custom_fields(custom_fields, reference):
     return None
 
 
-def posh_night(event_start, date_purchased=None, event_end=None, custom_fields=None):
+LATE_NIGHT_RE = re.compile(r"after[\s-]*hours|late[\s-]*night|afterhours", re.I)
+
+
+def late_night_event(event_name):
+    return bool(LATE_NIGHT_RE.search(event_name or ""))
+
+
+def _utc_to_vegas(value):
+    """A 'Z'/offset timestamp converted to naive America/Los_Angeles time."""
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(VEGAS).replace(tzinfo=None)
+
+
+def posh_night(event_start, date_purchased=None, event_end=None, custom_fields=None, event_name=None):
     """(night, how) - the Las Vegas night this order is for.
 
     1. A date answer in custom_fields (prompt mentions date/night/day) wins.
@@ -160,6 +189,17 @@ def posh_night(event_start, date_purchased=None, event_end=None, custom_fields=N
         return None, "no_event_start"
     if bought is None or start >= bought:
         return _night(start), "event_start"
+    if late_night_event(event_name) and start < bought:
+        # After-hours / late-night series (e.g. Drai's After Hours, nightly):
+        # Posh's event_start is the series anchor. Convert it from UTC to
+        # Vegas time; if that anchor's night is already over at purchase,
+        # the order is for the purchase's own Vegas night (purchases before
+        # the 6 AM rollover belong to the previous night).
+        anchor = _utc_to_vegas(event_start) or start
+        anchor_night, bought_night = _night(anchor), _night(bought)
+        if anchor_night < bought_night:
+            return bought_night, "late_night_purchase_night"
+        return anchor_night, "late_night_event_start"
     end = _wall_clock(event_end)
     length = (end - start) if end and end > start and end - start < timedelta(days=1) else timedelta(hours=6)
     weeks = max(0, (bought - (start + length)).days // 7)
@@ -189,7 +229,7 @@ def resolve_night(payload, lookup=None):
     bought = None
     if payload.get("date_purchased"):
         try:
-            bought = datetime.fromisoformat(payload["date_purchased"].strip().replace("Z", "+00:00"))
+            bought = datetime.fromisoformat(_time_text(payload["date_purchased"]).strip().replace("Z", "+00:00"))
             bought = bought if bought.tzinfo else bought.replace(tzinfo=timezone.utc)
         except ValueError:
             bought = None
@@ -206,7 +246,8 @@ def resolve_night(payload, lookup=None):
         local = start.astimezone(VEGAS).replace(tzinfo=None)
         return _night(local), "posh_page", local
     night, how = posh_night(payload.get("event_start"), payload.get("date_purchased"),
-                            payload.get("event_end"), payload.get("custom_fields"))
+                            payload.get("event_end"), payload.get("custom_fields"),
+                            event_name=payload.get("event_name"))
     if how == "recurring_next_occurrence":
         how = REVIEW_RULE
     return night, how, None
@@ -214,6 +255,24 @@ def resolve_night(payload, lookup=None):
 
 def needs_review(body):
     return f"Night Rule: {REVIEW_RULE}" in (body or "")
+
+
+# --- orders already booked outside AMY (hand recon) -------------------------
+
+_HANDLED_FILES = (os.path.join(os.path.dirname(os.path.abspath(__file__)), "config", "posh_handled_orders.txt"),
+                  "/data/posh_handled_orders.txt")
+
+
+def handled_orders():
+    """Posh order numbers booked by hand / reconciliation: never turn into jobs."""
+    out = {x.strip() for x in os.environ.get("POSH_HANDLED_ORDERS", "").replace(";", ",").split(",") if x.strip()}
+    for path in _HANDLED_FILES:
+        try:
+            with open(path) as fh:
+                out |= {ln.split("#")[0].strip() for ln in fh if ln.split("#")[0].strip()}
+        except OSError:
+            pass
+    return out
 
 
 # --- payload -> request -----------------------------------------------------
@@ -297,8 +356,9 @@ class Intake:
     """Puts orders into the intake inbox. One Gmail client per instance
     (kept off the main loop's client: googleapiclient isn't thread-safe)."""
 
-    def __init__(self, service_factory, intake_email, dry_run=False, lookup=None):
+    def __init__(self, service_factory, intake_email, dry_run=False, lookup=None, on_accept=None):
         self.lookup = lookup
+        self.on_accept = on_accept
         self._factory, self._service, self.intake_email, self.dry_run = service_factory, None, intake_email, dry_run
         self._seen = set()
         self._lock = threading.Lock()
@@ -320,6 +380,9 @@ class Intake:
         reason = should_ignore(payload)
         if reason:
             return 200, f"ignored: {reason}"
+        if str(payload.get("order_number") or "").strip() in handled_orders():
+            log.info("Posh order %s already handled (posh_handled_orders); skipping", payload.get("order_number"))
+            return 200, "duplicate (already handled)"
         key = (payload.get("order_number") or "", payload.get("event_id") or "",
                (payload.get("account_email") or "").lower())
         night, how, start_local = resolve_night(payload, self.lookup)
@@ -349,7 +412,17 @@ class Intake:
                 userId="me", body={"raw": raw, "labelIds": ["INBOX", "UNREAD"]}).execute()
             self._seen.add(key)
         log.info("Posh order %s for %s -> night %s (%s)", key[0], key[2], night, how)
-        _ping_amyi(payload, key, night)
+        event_name = payload.get("event_name") or ""
+        from config import rules as _rules
+        import speakeasy as _speakeasy
+        if (os.environ.get("AMYI_RAW_POSH_PING", "").strip().lower() in ("1", "true", "yes")
+                or (_rules.is_drais(event_name) and not _speakeasy.auto_on())):
+            _ping_amyi(payload, key, night)
+        if callable(getattr(self, "on_accept", None)):
+            try:
+                self.on_accept()
+            except Exception:
+                log.exception("on_accept callback failed")
         return 200, "queued"
 
 
@@ -376,7 +449,8 @@ def _ping_amyi(payload, key, night):
         venue = ""
     return amyi.notify("posh_guest", name=name, email=key[2], phone=payload.get("account_phone") or "",
                        event=event, venue=venue or event, dates=str(night or ""),
-                       party=party_size(payload), source="posh", ref=key[0] or key[1])
+                       party=party_size(payload), source="posh", ref=key[0] or key[1],
+                       order=payload.get("order_number") or "")
 
 
 # --- Branded send (POST /send-branded) -------------------------------------
@@ -424,7 +498,7 @@ def zoho_configured():
     return bool(os.environ.get("ZOHO_SMTP_USER", "").strip() and os.environ.get("ZOHO_SMTP_PASSWORD", "").strip())
 
 
-def _zoho_send(to, subject, text, html, sender):
+def _zoho_send(to, subject, text, html, sender, bcc=None):
     """Send through Zoho SMTP (465 SSL, then 587 STARTTLS) so Zoho DKIM-signs it. Returns Message-ID."""
     import base64
     import email
@@ -435,7 +509,7 @@ def _zoho_send(to, subject, text, html, sender):
     pw = os.environ["ZOHO_SMTP_PASSWORD"].strip()
     host = os.environ.get("ZOHO_SMTP_HOST", "").strip() or "smtp.zoho.com"
     mid = email.utils.make_msgid(domain=sender.split("@")[-1])
-    raw = gmail_client.build_message(to, subject, text, sender, html=html, message_id=mid.strip("<>"))["raw"]
+    raw = gmail_client.build_message(to, subject, text, sender, html=html, bcc=bcc, message_id=mid.strip("<>"))["raw"]
     msg = email.message_from_bytes(base64.urlsafe_b64decode(raw))
     msg["Date"] = email.utils.formatdate(localtime=False)
     last = None
@@ -448,11 +522,14 @@ def _zoho_send(to, subject, text, html, sender):
                 s.starttls()
             with s:
                 s.login(user, pw)
-                s.send_message(msg, from_addr=sender, to_addrs=[to])
+                s.send_message(msg, from_addr=sender, to_addrs=[to] + ([bcc] if bcc else []))
             return mid.strip("<>")
         except smtplib.SMTPAuthenticationError:
             raise
         except Exception as e:  # noqa: BLE001
+            import email_suppression
+            if email_suppression.is_hard_reject(e):
+                raise
             log.warning("Zoho SMTP %s:%s failed: %s: %s", host, port, type(e).__name__, e)
             last = e
     raise last
@@ -467,8 +544,15 @@ def send_branded(service, payload, _sleep=None):
     import gmail_client
     to, subject = (payload.get("to") or "").strip(), (payload.get("subject") or "").strip()
     html, text = payload.get("html") or "", payload.get("text") or ""
+    bcc = (payload.get("bcc") or "").strip()
     if not (to and subject and html and text) or "@" not in to or any(c in to + subject for c in "\r\n,;"):
         return 400, "need to (one address), subject, html, text"
+    if bcc and ("@" not in bcc or any(c in bcc for c in "\r\n,;")):
+        return 400, "need to (one address), subject, html, text"
+    import email_suppression
+    if email_suppression.is_suppressed(to):
+        log.info("Branded send skipped for %s: previously rejected or bounced", to)
+        return 422, {"sent": False, "rejected": True, "detail": "rejected address (suppressed; will not retry)"}
     now = time.time()
     with _branded_lock:
         _branded_times[:] = [t for t in _branded_times if now - t < 3600]
@@ -489,28 +573,142 @@ def send_branded(service, payload, _sleep=None):
     else:
         dedupe_q = (f"to:{to} {gmail_client.FOLLOW_UP_SEARCH} newer_than:60d"
                     if is_followup else f'to:{to} subject:"{subject}"')
-    if _gmail_call(lambda: gmail_client.already_sent(service, dedupe_q), _sleep=_sleep):
-        return 200, "duplicate (already in Sent)"
-    with _branded_lock:
-        if (to.lower(), subject) in _zoho_sent or (is_followup and (to.lower(), "__followup__") in _zoho_sent):
+    def _duplicate():
+        # Booking worker (report_prior): say which earlier email matched so the
+        # job can complete with that receipt instead of stopping at manual.
+        if not payload.get("report_prior"):
             return 200, "duplicate (already in Sent)"
+        try:
+            prior = gmail_client.prior_sent(service, dedupe_q)
+        except Exception:  # noqa: BLE001
+            log.exception("prior_sent lookup failed")
+            prior = None
+        return 200, {"sent": False, "duplicate": True, "detail": "duplicate (already in Sent)", "prior": prior}
+
+    if _gmail_call(lambda: gmail_client.already_sent(service, dedupe_q), _sleep=_sleep):
+        return _duplicate()
+    with _branded_lock:
+        dup = (to.lower(), subject) in _zoho_sent or (is_followup and (to.lower(), "__followup__") in _zoho_sent)
+    if dup:
+        return _duplicate()
     if zoho_configured() and not from_name:
         try:
-            mid = _zoho_send(to, subject, text, html, sender)
+            mid = _zoho_send(to, subject, text, html, sender, bcc=bcc or None)
             with _branded_lock:
                 _zoho_sent.add((to.lower(), subject))
                 if is_followup:
                     _zoho_sent.add((to.lower(), "__followup__"))
-            gmail_client.record_branded_sent(to, subject, text)
+            gmail_client.record_branded_sent(to, subject, text, message_id=mid)
             log.info("Branded email sent via zoho to %s from %s (id %s)", to, sender, mid)
             return 200, {"sent": True, "id": mid, "from": sender, "via": "zoho"}
         except Exception as e:  # noqa: BLE001
+            if email_suppression.is_hard_reject(e):
+                email_suppression.record(to, reason="rejected", error=f"{type(e).__name__}: {e}", source="zoho")
+                log.warning("Branded zoho hard reject for %s (%s: %s); not falling back to gmail",
+                            to, type(e).__name__, e)
+                return 422, {"sent": False, "rejected": True, "detail": str(e)}
             log.warning("Branded zoho send failed (%s: %s); falling back to gmail", type(e).__name__, e)
-    body = (gmail_client.build_message(to, subject, text, sender, html=html, from_name=from_name) if from_name
-            else gmail_client.build_message(to, subject, text, sender, html=html))
-    resp = _gmail_call(lambda: service.users().messages().send(userId="me", body=body).execute(), _sleep=_sleep)
+    body = (gmail_client.build_message(to, subject, text, sender, html=html, bcc=bcc or None, from_name=from_name) if from_name
+            else gmail_client.build_message(to, subject, text, sender, html=html, bcc=bcc or None))
+    try:
+        resp = _gmail_call(lambda: service.users().messages().send(userId="me", body=body).execute(), _sleep=_sleep)
+    except Exception as e:  # noqa: BLE001
+        if email_suppression.is_hard_reject(e):
+            email_suppression.record(to, reason="rejected", error=f"{type(e).__name__}: {e}", source="gmail")
+            log.warning("Branded gmail hard reject for %s (%s: %s)", to, type(e).__name__, e)
+            return 422, {"sent": False, "rejected": True, "detail": str(e)}
+        raise
     log.info("Branded email sent via gmail to %s from %s (id %s)", to, sender, (resp or {}).get("id"))
     return 200, {"sent": True, "id": (resp or {}).get("id"), "from": sender, "via": "gmail"}
+
+
+
+
+TEAM_COPY_EMAIL = "team@playmakerentertainment.com"
+_APPLICANT_EMAIL_RE = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
+
+
+def _valid_one_email(value):
+    raw = (value or "").strip()
+    if not raw or "@" not in raw or any(c in raw for c in "\r\n,; "):
+        return ""
+    if not _APPLICANT_EMAIL_RE.fullmatch(raw):
+        return ""
+    return raw.lower()
+
+
+def promoter_applicant_email(payload):
+    """Applicant address from a structured field or the team-notice body."""
+    for key in ("applicant_email", "reply_to"):
+        got = _valid_one_email(payload.get(key))
+        if got:
+            return got
+    text = payload.get("text") or ""
+    m = re.search(r"(?im)^Reply to:\s*(\S+)$", text)
+    if m:
+        got = _valid_one_email(m.group(1))
+        if got:
+            return got
+    m = re.search(r"(?im)^Email:\s*(\S+)$", text)
+    if m:
+        got = _valid_one_email(m.group(1))
+        if got:
+            return got
+    return ""
+
+
+def should_send_promoter_welcome(payload):
+    """True for new Playmaker site promoter applications only."""
+    if payload.get("send_promoter_welcome") is False:
+        return False
+    from templates import html_emails
+    subj = (payload.get("subject") or "").strip()
+    # Never re-trigger on the welcome itself (including the TEST: prefix).
+    if subj.lower().startswith("welcome to playmaker") or subj.lower().startswith("test: welcome to playmaker"):
+        return False
+    if payload.get("send_promoter_welcome") or payload.get("promoter_application"):
+        return True
+    return subj.lower().startswith("promoter application")
+
+
+def send_promoter_welcome_email(service, applicant_email, _sleep=None):
+    """Branded first-touch welcome; BCC team@; dedupe on applicant email."""
+    from templates import html_emails
+    email = _valid_one_email(applicant_email)
+    if not email:
+        return 400, "need applicant email"
+    payload = {
+        "to": email,
+        "subject": html_emails.PROMOTER_WELCOME_SUBJECT,
+        "text": html_emails.promoter_welcome_text(),
+        "html": html_emails.render_promoter_welcome(),
+        "dedupe_query": f'to:{email} subject:"{html_emails.PROMOTER_WELCOME_SUBJECT}"',
+    }
+    if email != TEAM_COPY_EMAIL:
+        payload["bcc"] = TEAM_COPY_EMAIL
+    return send_branded(service, payload, _sleep=_sleep)
+
+
+def maybe_send_promoter_welcome(service, payload, _sleep=None):
+    """If payload is a new promoter application, send the welcome once."""
+    if not should_send_promoter_welcome(payload):
+        return None
+    email = promoter_applicant_email(payload)
+    if not email:
+        log.warning("Promoter application missing applicant email; welcome not sent")
+        return None
+    # Standing skip list: internal/test addresses and yesso_fuentes.
+    local, _, domain = email.partition("@")
+    if domain in {"playmakerentertainment.com", "mail.grokbot.com", "grokbot.com"} or local in {"yesso_fuentes", "yessofuentes"} or "yesso_fuentes" in email:
+        log.info("Promoter welcome skipped for %s", email)
+        return None
+    try:
+        code, result = send_promoter_welcome_email(service, email, _sleep=_sleep)
+        log.info("Promoter welcome %s for %s: %s", code, email, result)
+        return code, result
+    except Exception:  # noqa: BLE001
+        log.exception("Promoter welcome failed for %s", email)
+        return None
 
 
 # --- HTTP server ------------------------------------------------------------
@@ -525,9 +723,38 @@ WEBSITE_MAX_BODY = 16 * 1024
 WEBSITE_VENUES = {
     "Las Vegas": {"OMNIA", "Hakkasan", "Marquee", "TAO", "JEWEL", "AYU", "Drai's After Hours",
                   "Marquee Dayclub", "TAO Beach Dayclub", "OMNIA Dayclub", "Liquid Pool Lounge",
-                  "Palm Tree Beach Club", "LAVO Party Brunch"},
+                  "Palm Tree Beach Club", "LAVO Party Brunch",
+                  # urvenue.me venues, booked by the worker (Thomas, Nov 21 2026)
+                  "LIV", "LIV Beach", "XS", "Encore Beach Club", "Encore Beach Club At Night",
+                  # no booking platform: PME/GuestlistGo door confirmation email +
+                  # team@ "add to the <venue> list" email from the worker (Thomas, Nov 24 2026)
+                  "ZOUK", "Ghostbar"},
     "Scottsdale": {"Almost Famous", "Riot House", "Cake", "El Hefe", "Maya Day Club", "Maya Night Club"},
 }
+# Notify-only website venues (Thomas, Nov 14 2026): accepted by intake, but the
+# only action is one branded team@ email. No Gmail intake insert (so no parse,
+# booking job, OMNIA/closed-night fallback, Marquee Dayclub add or guest email).
+# Nov 21 2026: LIV, LIV Beach, XS and Encore moved to WEBSITE_VENUES (booked on
+# urvenue.me by the worker). Nov 24 2026: ZOUK moved to WEBSITE_VENUES (guest
+# confirmation email + team email from the worker, closed nights fall back);
+# later the same day Ghostbar moved too ("Now next is GhostBar - Very
+# similar!"). No venue is notify-only today; the path stays for future use.
+WEBSITE_NOTIFY_ONLY = {
+    "Las Vegas": set(),
+}
+WEBSITE_NOTIFY_ONLY_ALIASES = ()
+# Confirmation-email-only website venues: each must be its own request.
+WEBSITE_DOOR_VENUES = {"ZOUK", "Ghostbar"}
+
+
+def is_notify_only(city, venue):
+    return venue in WEBSITE_NOTIFY_ONLY.get(city, ())
+
+
+def _website_venue_ok(city, venue):
+    return venue in WEBSITE_VENUES.get(city, ()) or is_notify_only(city, venue)
+
+
 WEBSITE_SOURCES = {"guestlistgo": "GuestlistGo", "playmaker": "Playmaker"}
 # Playmaker site (preview + production) is always allowed next to the env list.
 PLAYMAKER_ORIGINS = {"https://playmaker-web-production.up.railway.app",
@@ -585,6 +812,29 @@ WEBSITE_VENUE_ALIASES = (
     ("palm tree beach", "Las Vegas", "Palm Tree Beach Club"),
     ("lavo party brunch", "Las Vegas", "LAVO Party Brunch"),
     ("lavo", "Las Vegas", "LAVO Party Brunch"),
+    ("encore beach club at night", "Las Vegas", "Encore Beach Club At Night"),
+    ("encore beach club night", "Las Vegas", "Encore Beach Club At Night"),
+    ("ebc at night", "Las Vegas", "Encore Beach Club At Night"),
+    ("encore at night", "Las Vegas", "Encore Beach Club At Night"),
+    ("encore nightclub", "Las Vegas", "Encore Beach Club At Night"),
+    ("encore beach club", "Las Vegas", "Encore Beach Club"),
+    ("encore dayclub", "Las Vegas", "Encore Beach Club"),
+    ("encore beach", "Las Vegas", "Encore Beach Club"),
+    ("encore", "Las Vegas", "Encore Beach Club"),
+    ("ebc", "Las Vegas", "Encore Beach Club"),
+    ("liv beach", "Las Vegas", "LIV Beach"),
+    ("liv dayclub", "Las Vegas", "LIV Beach"),
+    ("liv nightclub", "Las Vegas", "LIV"),
+    ("liv las vegas", "Las Vegas", "LIV"),
+    ("liv", "Las Vegas", "LIV"),
+    ("zouk nightclub", "Las Vegas", "ZOUK"),
+    ("zouk", "Las Vegas", "ZOUK"),
+    ("ghostbar rooftop lounge", "Las Vegas", "Ghostbar"),
+    ("ghost bar rooftop lounge", "Las Vegas", "Ghostbar"),
+    ("ghostbar", "Las Vegas", "Ghostbar"),
+    ("ghost bar", "Las Vegas", "Ghostbar"),
+    ("xs nightclub", "Las Vegas", "XS"),
+    ("xs", "Las Vegas", "XS"),
     ("almost famous", "Scottsdale", "Almost Famous"),
     ("riot house", "Scottsdale", "Riot House"),
     ("cake nightclub", "Scottsdale", "Cake"),
@@ -615,6 +865,17 @@ def _match_website_venue(raw_text):
     best = None
     best_idx = 10**9
     for alias, v_city, canonical in WEBSITE_VENUE_ALIASES:
+        m = re.search(r"(?:^|[^a-z0-9])" + re.escape(alias) + r"(?:[^a-z0-9]|$)", low, re.I)
+        if m and m.start() < best_idx:
+            best_idx = m.start()
+            best = (v_city, canonical)
+    if best:
+        return best
+    # Notify-only venues: only when no bookable venue is named (existing behavior unchanged).
+    for alias, v_city, canonical in WEBSITE_NOTIFY_ONLY_ALIASES:
+        if low == alias or (prio and prio.group(1).strip().lower() == alias):
+            return v_city, canonical
+    for alias, v_city, canonical in WEBSITE_NOTIFY_ONLY_ALIASES:
         m = re.search(r"(?:^|[^a-z0-9])" + re.escape(alias) + r"(?:[^a-z0-9]|$)", low, re.I)
         if m and m.start() < best_idx:
             best_idx = m.start()
@@ -745,13 +1006,25 @@ def normalize_website_payload(p):
         if pf or pl:
             out["promoter"] = f"{pf} {pl}".strip()
 
+    plan_val = next((p.get(k) for k in ("nights", "itinerary", "nightly_plan", "plan") if p.get(k)), None)
+    if plan_val is None and bf.get("nightly plan"):
+        plan_val = bf.get("nightly plan")
+    if plan_val is not None:
+        out["plan"] = plan_val
+    for key, alts, label in (("promoter_email", ("promoterEmail",), "promoter email"),
+                             ("promoter_phone", ("promoterPhone",), "promoter phone")):
+        if not str(out.get(key) or "").strip():
+            val = next((p.get(a) for a in alts if p.get(a)), None) or d.get(label.title()) or bf.get(label) or ""
+            if val:
+                out[key] = val
+
     raw_venue = p.get("venue") if "venue" in p else (p.get("venues") if "venues" in p else (d.get("Venues") or bf.get("requested venues") or ""))
     if isinstance(raw_venue, list):
         raw_venue = ", ".join(str(x).strip() for x in raw_venue if str(x).strip())
     raw_venue = str(raw_venue or "").strip()
 
     explicit_city = str(p.get("city") or d.get("City") or "").strip()
-    if explicit_city in WEBSITE_VENUES and raw_venue in WEBSITE_VENUES[explicit_city]:
+    if explicit_city in WEBSITE_VENUES and _website_venue_ok(explicit_city, raw_venue):
         out["city"] = explicit_city
         out["venue"] = raw_venue
     elif explicit_city and explicit_city not in WEBSITE_VENUES:
@@ -761,7 +1034,7 @@ def normalize_website_payload(p):
         matched_city, matched_venue = _match_website_venue(raw_venue)
         is_open_pref = bool(re.search(r"open to (?:all |other )?venues|any venue|all venues", raw_venue, re.I)) or ("venue" not in p and not raw_venue)
         city = explicit_city or ("Scottsdale" if ("scottsdale" in raw_venue.lower() or matched_city == "Scottsdale") else "Las Vegas")
-        if matched_venue and matched_venue in WEBSITE_VENUES.get(city, ()):
+        if matched_venue and _website_venue_ok(city, matched_venue):
             out["city"] = city
             out["venue"] = matched_venue
         elif is_open_pref and city in WEBSITE_VENUES:
@@ -806,6 +1079,17 @@ def validate_website(p):
     src = g("source", 40).lower()
     if src not in WEBSITE_SOURCES:
         return None, "unknown source"
+    plan, plan_err = _website_plan(p)
+    if plan_err:
+        return None, plan_err
+    if plan:
+        # The whole trip is one submission: range = first..last planned date,
+        # first planned venue stands in for the single-venue fields.
+        p = dict(p, venue=plan[min(plan)][0], city=p.get("city") or _plan_city(plan))
+        if not str(p.get("date") or "").strip():
+            p["date"] = min(plan)
+        if not str(p.get("end_date") or "").strip():
+            p["end_date"] = max(plan)
     first, last, email, city, venue, date = g("first_name", 60), g("last_name", 60), g("email", 120).lower(), g("city"), g("venue"), g("date", 10)
     phone = re.sub(r"[^\d+]", "", g("phone", 30))
     if not (first and last):
@@ -814,7 +1098,7 @@ def validate_website(p):
         return None, "bad email"
     if not 10 <= len(re.sub(r"\D", "", phone)) <= 15:
         return None, "bad phone"
-    if venue not in WEBSITE_VENUES.get(city, ()):
+    if not _website_venue_ok(city, venue):
         return None, "bad city/venue"
     try:
         night = datetime.strptime(date, "%Y-%m-%d").date()
@@ -831,6 +1115,12 @@ def validate_website(p):
             return None, "bad end date"
         if not night <= end <= today + timedelta(days=90) or (end - night).days >= WEBSITE_MAX_NIGHTS:
             return None, "end date out of range"
+    if plan:
+        if min(plan) < night.isoformat() or max(plan) > end.isoformat():
+            return None, "nightly plan outside the date range"
+        cities = {c for c, vs in WEBSITE_VENUES.items() for v in plan_venues_list(plan) if v in vs}
+        if len(cities) != 1 or city not in cities:
+            return None, "nightly plan venues must all be in one city"
     try:
         women, men = int(p.get("women") or 0), int(p.get("men") or 0)
     except (TypeError, ValueError):
@@ -842,6 +1132,14 @@ def validate_website(p):
     promo = re.sub(r"\s+", " ", re.sub(r"[^\w .'&-]", "", g("promoter", 60))).strip()
     if src != "playmaker" or promo.lower().replace(" ", "") == "guestlistgo":
         promo = ""  # GuestlistGo keeps its fixed promoter; never let a guest pick the GuestlistGo brand
+    promo_email = g("promoter_email", 120).lower()
+    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]{2,}", promo_email):
+        promo_email = ""
+    promo_phone = re.sub(r"[^\d+]", "", g("promoter_phone", 30))
+    if not 10 <= len(re.sub(r"\D", "", promo_phone)) <= 15:
+        promo_phone = ""
+    if src != "playmaker":
+        promo_email = promo_phone = ""  # GuestlistGo has no guest-picked promoter
     ig = re.sub(r"^@", "", g("instagram", 31))
     if ig and not re.fullmatch(r"[A-Za-z0-9._]{1,30}", ig):
         ig = ""
@@ -850,14 +1148,75 @@ def validate_website(p):
             "name": full_name, "email": email, "phone": phone, "city": city, "venue": venue,
             "event": f"{venue} | Guest List", "night": night, "end": end, "women": women, "men": men,
             "party": women + men, "instagram": ig, "promoter_name": promo, "notes": g("notes", 500),
-            "ref": re.sub(r"[^\w-]", "", g("ref", 40))}, None
+            "promoter_email": promo_email, "promoter_phone": promo_phone,
+            "ref": re.sub(r"[^\w-]", "", g("ref", 40)),
+            "plan": plan, "venues": plan_venues_list(plan) if plan else [venue]}, None
+
+
+def plan_venues_list(plan):
+    import request_plan
+    return request_plan.plan_venues(plan)
+
+
+def _plan_city(plan):
+    for c, vs in WEBSITE_VENUES.items():
+        if all(v in vs for v in plan_venues_list(plan)):
+            return c
+    return ""
+
+
+def _website_plan(p):
+    """Nightly plan for a multi-night / multi-venue request -> ({iso: [website
+    venue names]}, None) or ({}, error). Thomas (Nov 19 2026): a date-range
+    request is ONE submission and ONE confirmation, not one per venue/night."""
+    import request_plan
+    value = p.get("plan")
+    if value in (None, "", [], {}):
+        return {}, None
+    try:
+        plan = request_plan.parse_plan(value, normalize=False)
+    except ValueError as exc:
+        return {}, f"bad nightly plan ({exc})"
+    out = {}
+    for day, names in plan.items():
+        for name in names:
+            canon = name if any(name in vs for vs in WEBSITE_VENUES.values()) else _match_website_venue(name)[1]
+            if not canon or not any(canon in vs for vs in WEBSITE_VENUES.values()):
+                if canon and any(is_notify_only(c, canon) for c in WEBSITE_NOTIFY_ONLY):
+                    return {}, "notify-only venues must be their own request"
+                return {}, "bad nightly plan venue"
+            if canon not in out.setdefault(day, []):
+                out[day].append(canon)
+    if len(out) > WEBSITE_MAX_NIGHTS:
+        return {}, "nightly plan too long"
+    names = {v for vs in out.values() for v in vs}
+    door = sorted(names & WEBSITE_DOOR_VENUES)
+    if door and len(names) > 1:
+        # ZOUK / Ghostbar are confirmation-email only (no booking platform): own request.
+        return {}, f"{door[0]} must be its own request"
+    return out, None
 
 
 def _promoter_lines(c):
     """Playmaker: the guest's optional promoter, split like the Airo form
     (first word / rest). Blank stays blank (no promoter)."""
     parts = (c.get("promoter_name") or "").split(" ", 1)
-    return [f"Promoter first name: {parts[0]}", f"Promoter last name: {parts[1] if len(parts) > 1 else ''}"]
+    return [f"Promoter first name: {parts[0]}", f"Promoter last name: {parts[1] if len(parts) > 1 else ''}",
+            *_promoter_contact_lines(c)]
+
+
+def _promoter_contact_lines(c):
+    """Promoter's own contact fields, only when the form sent them (the
+    promoter's details, never the guest's phone)."""
+    return ([f"Promoter email: {c['promoter_email']}"] if c.get("promoter_email") else []) + \
+        ([f"Promoter phone: {c['promoter_phone']}"] if c.get("promoter_phone") else [])
+
+
+def promoter_label(c):
+    """Who the guest named as their promoter (GuestlistGo keeps its brand)."""
+    if c.get("source") != "playmaker":
+        return c.get("promoter") or "Not provided"
+    return c.get("promoter_name") or "Not provided"
 
 
 def to_website_text(c):
@@ -878,7 +1237,8 @@ def to_website_text(c):
         "Message: New guest list request submission", "",
         f"Full name: {c['name']}", f"Email: {c['email']}", f"Phone: {c['phone']}", "ZIP code:",
         f"Visit start date: {night}", f"Visit end date: {end}",
-        f"Requested venues: {c['venue']}",
+        f"Requested venues: {', '.join(c.get('venues') or [c['venue']])}",
+        *([f"Nightly plan: {_format_plan(c['plan'])}"] if c.get("plan") else []),
         f"Female guests: {c['women']}", f"Male guests: {c['men']}",
         *(_promoter_lines(c) if pm else [f"Promoter first name: {c['promoter']}", "Promoter last name:"]),
         f"Additional comments: {comments.replace(chr(10), ' ')}",
@@ -923,15 +1283,29 @@ def _mark_delivered(key):
         fh.write("|".join(key) + "\n")
 
 
+def _format_plan(plan):
+    import request_plan
+    return request_plan.format_plan(plan)
+
+
+def _venue_label(clean):
+    """Subject label: the venue, or 'Hakkasan +3' for a multi-venue trip."""
+    venues = clean.get("venues") or [clean["venue"]]
+    return clean["venue"] if len(venues) <= 1 else f"{venues[0]} +{len(venues) - 1}"
+
+
 def _website_key(clean):
-    return ("web", clean["ref"] or clean["email"], clean["night"].isoformat(), clean["end"].isoformat(), clean["venue"])
+    venue = clean["venue"]
+    if clean.get("plan"):
+        venue = _format_plan(clean["plan"])
+    return ("web", clean["ref"] or clean["email"], clean["night"].isoformat(), clean["end"].isoformat(), venue)
 
 
 def _deliver_website(intake, clean):
     msg = EmailMessage()
     msg["To"] = intake.intake_email
     msg["From"] = intake.intake_email
-    msg["Subject"] = f"{WEBSITE_SUBJECT} - {clean['promoter']} {clean['venue']} {clean['night'].isoformat()}"
+    msg["Subject"] = f"{WEBSITE_SUBJECT} - {clean['promoter']} {_venue_label(clean)} {clean['night'].isoformat()}"
     msg.set_content(to_website_text(clean))
     import base64
     raw = base64.urlsafe_b64encode(msg.as_bytes()).decode()
@@ -944,6 +1318,11 @@ def _deliver_website(intake, clean):
     except OSError:
         log.exception("Website form: could not record delivered %s", key)
     notify_team_website(intake.service(), clean, msg["Subject"])
+    if callable(getattr(intake, "on_accept", None)):
+        try:
+            intake.on_accept()
+        except Exception:
+            log.exception("on_accept callback failed")
 
 
 def accept_website(intake, payload, _sleep=None):
@@ -953,26 +1332,37 @@ def accept_website(intake, payload, _sleep=None):
     clean, err = validate_website(payload)
     if err:
         return 400, err
+    if is_notify_only(clean["city"], clean["venue"]):
+        return notify_only_website(intake, clean)
+    import queue_service
+    receipt = None
+    if queue_service.enabled() and not intake.dry_run:
+        receipt = queue_service.persist_intake("website", payload)
+
+    def _result(code, text):
+        if receipt:
+            queue_service.finish_intake(receipt, code, text)
+        return code, text
     key = _website_key(clean)
     with intake._lock:
         if key in intake._seen:
-            return 200, "duplicate (this run)"
+            return _result(200, "duplicate (this run)")
         if intake.dry_run:
             intake._seen.add(key)
             log.info("[dry run] would add website signup %s:\n%s", key, to_website_text(clean))
-            return 200, "dry run"
+            return _result(200, "dry run")
         if _delivered(key):
             intake._seen.add(key)
-            return 200, "duplicate"
+            return _result(200, "duplicate")
         path = os.path.join(pending_dir(), _pending_name(key))
         if os.path.exists(path):
-            return 200, "queued (pending)"
+            return _result(200, "queued (pending)")
         for i, delay in enumerate((0.0,) + WEBSITE_RETRY_DELAYS):
             if delay:
                 _sleep(delay)
             try:
                 _deliver_website(intake, clean)
-                return 200, "queued"
+                return _result(200, "queued")
             except Exception as e:
                 if not gmail_client.is_rate_limited(e):
                     raise
@@ -981,7 +1371,30 @@ def accept_website(intake, payload, _sleep=None):
             json.dump({"key": list(key), "payload": payload, "saved": datetime.now(timezone.utc).isoformat()}, fh)
         os.replace(path + ".tmp", path)
         log.warning("Website form: saved %s for retry (Gmail rate limited)", key)
-        return 200, "queued (pending)"
+        return _result(200, "queued (pending)")
+
+NON_PENDING_FILES = {"jobs.json"}
+_warned_pending = set()
+
+
+def _restore_jobs_ledger(d):
+    """One-time repair: build 36d3def moved the job ledger to jobs.json.bad.
+    Merge it back into jobs.json (rows written since then win)."""
+    bad = os.path.join(d, "jobs.json.bad")
+    if not os.path.exists(bad):
+        return
+    try:
+        import job_tracker
+        with open(bad) as fh:
+            old = json.load(fh)
+        with job_tracker._lock:
+            rows = job_tracker._load()
+            merged = dict(old if isinstance(old, dict) else {}, **rows)
+            job_tracker._save(merged)
+        os.remove(bad)
+        log.warning("Job ledger: restored %d row(s) from jobs.json.bad", len(merged))
+    except Exception:
+        log.exception("Job ledger: restore from jobs.json.bad failed")
 
 
 def retry_pending_website(intake):
@@ -991,15 +1404,26 @@ def retry_pending_website(intake):
     import gmail_client
     done = left = 0
     d = pending_dir()
+    _restore_jobs_ledger(d)
     for name in sorted(os.listdir(d)):
-        if not name.endswith(".json"):
+        # jobs.json is job_tracker's ledger, not a pending sign-up: it was the
+        # source of the every-minute KeyError 'payload'.
+        if not name.endswith(".json") or name in NON_PENDING_FILES:
             continue
         path = os.path.join(d, name)
         with intake._lock:
             try:
                 with open(path) as fh:
                     item = json.load(fh)
-                clean, err = validate_website(item["payload"])
+                raw = item.get("payload") if isinstance(item, dict) else None
+                if not isinstance(raw, dict):
+                    # Not a pending sign-up (no "payload"): log once per file and
+                    # skip it, leaving it in place.
+                    if name not in _warned_pending:
+                        _warned_pending.add(name)
+                        log.warning("Website form: %s in pending dir has no 'payload'; skipping", name)
+                    continue
+                clean, err = validate_website(raw)
                 if err:
                     log.error("Website form: dropping invalid pending %s: %s", name, err)
                     os.remove(path)
@@ -1021,9 +1445,72 @@ def retry_pending_website(intake):
     return done, left
 
 
+def notify_only_text(clean):
+    """Team notice for a notify-only venue: no phone number (team rule)."""
+    night, end = clean["night"].isoformat(), clean.get("end", clean["night"]).isoformat()
+    when = night if end == night else f"{night} to {end}"
+    return "\n".join([
+        "Website guest list sign-up (notify only: no booking, no guest email sent).",
+        "",
+        f"Guest: {clean['name']}",
+        f"Email: {clean['email']}",
+        f"Venue: {clean['venue']}",
+        f"Date: {when}",
+        f"Female guests: {clean['women']}",
+        f"Male guests: {clean['men']}",
+        f"Promoter: {promoter_label(clean)}",
+        *_promoter_contact_lines(clean),
+        f"Source: {clean['source']}",
+        f"Ref: {clean['ref'] or '-'}",
+        "",
+        "Handle this request manually with the venue.",
+    ])
+
+
+def notify_only_subject(clean):
+    # Must not match gmail_client.SEARCH_QUERY phrases, so Amy never parses it as a request.
+    return f"Notify-only website signup: {clean['venue']} {clean['night'].isoformat()} - {clean['name']}"
+
+
+def notify_only_website(intake, clean):
+    """Notify-only venue: one branded email to team@ from info@ and nothing else."""
+    from config import rules
+    import html as _html
+    key = _website_key(clean)
+    with intake._lock:
+        if key in intake._seen:
+            return 200, "duplicate (this run)"
+        if intake.dry_run:
+            intake._seen.add(key)
+            log.info("[dry run] would send notify-only team email %s:\n%s", key, notify_only_text(clean))
+            return 200, "dry run (notify only)"
+        if _delivered(key):
+            intake._seen.add(key)
+            return 200, "duplicate"
+        text = notify_only_text(clean)
+        body = "<br>".join(_html.escape(line) for line in text.split("\n"))
+        subject = notify_only_subject(clean)
+        tag = clean["ref"] or re.sub(r"[^\w-]", "", clean["email"])
+        code, result = send_branded(intake.service(), {
+            "to": rules.PLAYMAKER_EMAIL, "subject": subject, "text": text,
+            "html": f"<div style=\"font-family:Arial,sans-serif;font-size:15px;line-height:1.5\">{body}</div>",
+            "dedupe_query": f'to:{rules.PLAYMAKER_EMAIL} subject:"{subject}" "Ref: {tag}"'})
+        if code != 200:
+            log.error("Website form: notify-only team email failed for %s: %s %s", key, code, result)
+            return 503, "could not notify team, try again"
+        intake._seen.add(key)
+        try:
+            _mark_delivered(key)
+        except OSError:
+            log.exception("Website form: could not record delivered %s", key)
+        log.info("Website form: notify-only %s -> team email (%s)", key, result)
+        return 200, "team notified"
+
+
 def notify_team_website(service, clean, subject):
     """Also send the same notice to the team inbox (team@playmakerentertainment.com)
     via Amy's normal send path. Best effort: a failure here never breaks intake."""
+    # Always notify team@ immediately, even in queue mode (Thomas, Nov 9 2026).
     import gmail_client
     from config import rules
     tag = clean["ref"] or re.sub(r"[^\w-]", "", clean["email"])
@@ -1040,12 +1527,14 @@ def notify_team_website(service, clean, subject):
 
 def make_handler(intake, store=None):
     class Handler(BaseHTTPRequestHandler):
-        def _send(self, code, ctype, data):
+        def _send(self, code, ctype, data, headers=None):
             data = data.encode() if isinstance(data, str) else data
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(data)
 
@@ -1093,6 +1582,14 @@ def make_handler(intake, store=None):
 
         def do_GET(self):
             path = urlparse(self.path).path.rstrip("/")
+            if path == "/dashboard":
+                import queue_dashboard
+                code, ctype, body, extra = queue_dashboard.handle("GET", self.path, self.headers)
+                return self._send(code, ctype, body, extra)
+            if path.startswith("/queue/"):
+                import queue_service
+                code, result = queue_service.handle("GET", self.path, self.headers, None)
+                return self._send(code, "application/json", json.dumps(result).encode())
             if path == "/healthz":
                 return self._reply(200, "ok")
             if path == "/newsletter/optin":
@@ -1150,6 +1647,10 @@ def make_handler(intake, store=None):
                         except Exception:
                             log.exception("Branded guest-list intake bridge failed")
                 code, result = send_branded(intake.service(), payload)
+                if code == 200:
+                    welcome = maybe_send_promoter_welcome(intake.service(), payload)
+                    if welcome and isinstance(result, dict):
+                        result = {**result, "promoter_welcome": {"status": welcome[0], "result": welcome[1]}}
             except Exception:
                 log.exception("Branded send failed")
                 return self._reply(502, "send failed")
@@ -1207,7 +1708,37 @@ def make_handler(intake, store=None):
             self.end_headers()
             self.wfile.write(data)
 
+        def _job_done(self, ref):
+            headers = {k.lower(): v for k, v in self.headers.items()}
+            if not branded_token_ok(headers):
+                return self._reply(401, "unauthorized")
+            import job_tracker
+            from urllib.parse import unquote
+            ref = unquote(ref)
+            if not ref or job_tracker.get(ref) is None:
+                return self._reply(404, {"done": False, "error": "unknown ref"})
+            if job_tracker.get(ref).get("queue_owned"):
+                return self._reply(409, "Worker jobs require verified worker receipts; not manually completed here")
+            row = job_tracker.mark_done(ref)
+            return self._reply(200, {"done": True, "ref": ref, "done_at": (row or {}).get("done_at")})
+
         def do_POST(self):
+            if urlparse(self.path).path.startswith("/queue/"):
+                import queue_service
+                if not queue_service.authorized(self.headers.get("Authorization", "")):
+                    return self._reply(401, "unauthorized")
+                try:
+                    size = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < size <= 65536:
+                        return self._reply(400, "invalid body size")
+                    payload = json.loads(self.rfile.read(size))
+                    code, result = queue_service.handle("POST", self.path, self.headers, payload)
+                except (ValueError, TypeError):
+                    return self._reply(400, "invalid JSON body")
+                return self._send(code, "application/json", json.dumps(result).encode())
+            _p = urlparse(self.path).path.rstrip("/")
+            if _p.startswith("/jobs/") and _p.endswith("/done") and _p.count("/") == 3:
+                return self._job_done(_p[len("/jobs/"):-len("/done")])
             if urlparse(self.path).path.rstrip("/") == "/webhooks/website":
                 return self._website()
             if urlparse(self.path).path.rstrip("/") == "/send-branded":
@@ -1231,12 +1762,36 @@ def make_handler(intake, store=None):
                     raise ValueError("not an object")
             except ValueError:
                 return self._reply(400, "bad json")
-            try:
-                code, text = intake.accept(payload)
-            except Exception:
-                log.exception("Posh webhook failed")
-                return self._reply(500, "error")
-            self._reply(code, text)
+            import queue_service
+            receipt = None
+            if queue_service.enabled() and not intake.dry_run:
+                try:
+                    receipt = queue_service.persist_intake("posh", payload)
+                except Exception:
+                    log.exception("Posh durable receipt failed; refusing acknowledgement")
+                    return self._reply(503, "durable intake unavailable")
+            # Posh times out webhooks at ~10 s (HTTP 499) and backs off / drops
+            # deliveries after repeated timeouts; the child-event page lookup can
+            # take far longer. Ack at once and process on a background thread.
+            def _run(p=payload):
+                try:
+                    code, text = intake.accept(p)
+                    if receipt:
+                        queue_service.finish_intake(receipt, code, text)
+                    log.info("Posh webhook order %s processed: %s %s", p.get("order_number"), code, text)
+                except Exception:
+                    log.exception("Posh webhook failed (order %s)", p.get("order_number"))
+            if os.environ.get("POSH_WEBHOOK_SYNC", "").strip().lower() in ("1", "true", "yes"):
+                try:
+                    code, text = intake.accept(payload)
+                    if receipt:
+                        queue_service.finish_intake(receipt, code, text)
+                except Exception:
+                    log.exception("Posh webhook failed")
+                    return self._reply(500, "error")
+                return self._reply(code, text)
+            threading.Thread(target=_run, name="posh-accept", daemon=True).start()
+            self._reply(200, "accepted")
     return Handler
 
 
@@ -1245,6 +1800,6 @@ def serve(intake, port=None, host="0.0.0.0", store=None):
     port = int(port if port is not None else os.environ.get("PORT", "8080"))
     server = ThreadingHTTPServer((host, port), make_handler(intake, store))
     threading.Thread(target=server.serve_forever, name="posh-webhook", daemon=True).start()
-    log.info("Posh webhook listening on :%d (POST /webhooks/posh, GET /healthz, /newsletter/optin, /unsubscribe, /newsletter/export)%s", server.server_address[1],
+    log.info("Posh webhook listening on :%d (POST /webhooks/posh, GET /healthz, /dashboard, /newsletter/optin, /unsubscribe, /newsletter/export)%s", server.server_address[1],
              "" if expected_token() else " - POSH_WEBHOOK_TOKEN not set, every webhook will be rejected")
     return server
