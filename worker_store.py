@@ -32,6 +32,99 @@ def has_submission_record(progress, meta=None):
     return any(bool(v) for v in bookings.values())
 
 
+def unresolved_submits(progress):
+    """Venue|night keys whose submit was started but has no verified booking
+    saved. Only these make a retry unsafe: a submit flag left behind on a
+    night that DID book (order id saved) is resolved, not uncertain."""
+    progress = progress or {}
+    sub = progress.get('submitting') or {}
+    booked = progress.get('bookings') or {}
+    if not isinstance(sub, dict):
+        return ['?'] if sub else []
+    out = []
+    for night, flag in sub.items():
+        if not flag:
+            continue
+        rec = booked.get(night) if isinstance(booked, dict) else None
+        if isinstance(rec, dict) and rec.get('verified') is True and (rec.get('order_id') or rec.get('system')):
+            continue
+        out.append(night)
+    return out
+
+
+# Self-healing recovery (Tom, Dec 5 2026 exemptions spec secs 2, 5, 6, 10).
+# A lost worker claim is requeued with backoff when nothing is mid-submit
+# (verified bookings are reused by the worker, never resubmitted); a claim
+# lost mid-submit is escalated as submission_uncertain, never retried.
+CLAIM_RECOVERY_MAX = 3
+CLAIM_RECOVERY_BACKOFF = (300, 900, 2700)
+# Booked, but the guest/team confirmation did not go out (e.g. HTTP 429
+# send cap): retry the confirmation only, with backoff, then escalate.
+CONFIRM_RETRY_BACKOFF = (600, 1800, 3600, 7200, 14400, 28800)
+RETRY_IN_MIN, RETRY_IN_MAX = 60, 3600
+# Open states that the archive sweep may expire once the night is over.
+ARCHIVABLE_STATES = ('manual', 'retry', 'queued', 'submission_uncertain', 'needs_review')
+TERMINAL_STATES = ('done', 'closed', 'expired')
+
+
+def _night_end_ts(night_iso):
+    """Epoch seconds when a nightlife date is over: 1 AM Pacific next morning."""
+    from datetime import datetime, time as dtime, timedelta
+    from zoneinfo import ZoneInfo
+    d = date.fromisoformat(night_iso)
+    end = datetime.combine(d + timedelta(days=1), dtime(1, 0), tzinfo=ZoneInfo('America/Los_Angeles'))
+    return end.timestamp()
+
+
+def _submitted_ts(raw):
+    """Best-effort epoch of the guest's sign-up (Posh ISO or website 'MM/DD/YYYY, h:mm:ss AM PT')."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    val = str((raw or {}).get('submitted_at') or '').strip()
+    if not val:
+        return None
+    try:
+        return datetime.fromisoformat(val.replace('Z', '+00:00')).timestamp()
+    except ValueError:
+        pass
+    try:
+        txt = val.replace(' PT', '').replace(' PST', '').replace(' PDT', '')
+        return datetime.strptime(txt, '%m/%d/%Y, %I:%M:%S %p').replace(
+            tzinfo=ZoneInfo('America/Los_Angeles')).timestamp()
+    except ValueError:
+        return None
+
+
+def expiry_outcome(raw, meta):
+    """Classify a past job for the audit trail and the executive summary."""
+    bookings = Store.saved_bookings(meta or {})
+    if bookings:
+        from datetime import timedelta
+        booked_nights = {b.get('date') for b in bookings}
+        try:
+            d, end = date.fromisoformat(raw['start_date']), date.fromisoformat(raw.get('end_date') or raw['start_date'])
+            wanted = set()
+            while d <= end:
+                wanted.add(d.isoformat())
+                d += timedelta(days=1)
+        except (KeyError, TypeError, ValueError):
+            wanted = set()
+        return 'booked' if wanted and wanted <= booked_nights else 'partially_booked'
+    if unresolved_submits((meta or {}).get('progress')):
+        return 'uncertain'
+    start = (raw or {}).get('start_date')
+    sub = _submitted_ts(raw)
+    if start and sub is not None:
+        try:
+            if sub >= _night_end_ts(start):
+                # Signed up after the night was already over: the source
+                # (usually a recurring Posh event) still carries an old date.
+                return 'signed_up_after_event'
+        except ValueError:
+            pass
+    return 'missed'
+
+
 class Store:
     def __init__(self, path):
         self.path = str(path)
@@ -109,9 +202,80 @@ class Store:
 
     @staticmethod
     def expire(db, now):
-        # Lost sessions and expired human pauses NEVER silently requeue/rebook.
-        db.execute("""UPDATE queue_jobs SET state='manual',reason='Desktop lease/human checkpoint expired; outcome requires review',
-                      updated=? WHERE state IN ('assigned','awaiting_human_verification') AND lease_until<=?""", (now, now))
+        """Lost worker claims / expired human pauses.
+
+        Before Dec 5 2026 every lapsed lease went to manual, so a booked job
+        whose worker crashed before the confirmation (e.g. Chris Melendez,
+        OMNIA Dec 5) sat in the exemptions report with no email sent. Now:
+        reconcile first, from the saved per-night progress --
+          * a submit started with no verified result -> submission_uncertain
+            (escalate; never resubmit);
+          * otherwise requeue as retry with backoff (up to CLAIM_RECOVERY_MAX
+            recoveries): the worker reuses every verified booking and sends
+            only the missing confirmation(s);
+          * after that, manual."""
+        rows = db.execute("""SELECT * FROM queue_jobs WHERE state IN ('assigned','awaiting_human_verification')
+                             AND lease_until<=?""", (now,)).fetchall()
+        for row in rows:
+            meta = json.loads(row['metadata'] or '{}')
+            progress = meta.get('progress') or {}
+            pending = unresolved_submits(progress)
+            rec = list(meta.get('claim_recovery') or [])
+            entry = {'at': now, 'previous_state': row['state'], 'previous_reason': row['reason']}
+            if pending:
+                state = 'submission_uncertain'
+                reason = ('Worker claim expired mid-submit (' + ', '.join(pending) + '); reconcile with the '
+                          'provider before any retry. Never resubmitted automatically')
+                due = row['due']
+            elif len(rec) < CLAIM_RECOVERY_MAX:
+                state = 'retry'
+                due = now + CLAIM_RECOVERY_BACKOFF[min(len(rec), len(CLAIM_RECOVERY_BACKOFF) - 1)]
+                reason = ('Worker claim expired; recovered automatically (retry %d/%d). Verified bookings are '
+                          'reused, never resubmitted' % (len(rec) + 1, CLAIM_RECOVERY_MAX))
+            else:
+                state = 'manual'
+                due = row['due']
+                reason = ('Desktop lease/human checkpoint expired %d times; outcome requires review'
+                          % (len(rec) + 1))
+            entry['outcome'] = state
+            rec.append(entry)
+            meta['claim_recovery'] = rec
+            db.execute("""UPDATE queue_jobs SET state=?,reason=?,metadata=?,updated=?,due=?,claim_token=NULL,
+                          lease_until=NULL WHERE ref=?""", (state, reason, json.dumps(meta), now, due, row['ref']))
+
+    @staticmethod
+    def archive_past(db, now, today=None):
+        """Self-healing sweep: open jobs whose whole date range is over move to
+        'expired' (kept forever for audit/commission reconciliation; dropped
+        from the exceptions list and the evening report). Held refs are left
+        alone. Returns the archived refs."""
+        if today is None:
+            from queue_service import booking_today
+            today = booking_today(now)
+        today_iso = today.isoformat() if hasattr(today, 'isoformat') else str(today)
+        marks = ','.join('?' * len(ARCHIVABLE_STATES))
+        rows = db.execute(f"""SELECT * FROM queue_jobs WHERE state IN ({marks})
+                              AND COALESCE(json_extract(raw,'$.end_date'), json_extract(raw,'$.start_date'), '') <> ''
+                              AND COALESCE(json_extract(raw,'$.end_date'), json_extract(raw,'$.start_date')) < ?""",
+                          (*ARCHIVABLE_STATES, today_iso)).fetchall()
+        try:
+            from queue_service import HELD_REFS
+        except Exception:  # noqa: BLE001
+            HELD_REFS = frozenset()
+        out = []
+        for row in rows:
+            raw = json.loads(row['raw'])
+            if row['ref'].split(':')[0] in HELD_REFS or raw.get('form_ref') in HELD_REFS:
+                continue
+            meta = json.loads(row['metadata'] or '{}')
+            meta['expired'] = {'at': now, 'previous_state': row['state'], 'previous_reason': row['reason'],
+                               'outcome': expiry_outcome(raw, meta)}
+            db.execute("""UPDATE queue_jobs SET state='expired',reason=?,metadata=?,updated=?,claim_token=NULL,
+                          lease_until=NULL WHERE ref=?""",
+                       ('Event date passed; archived (' + meta['expired']['outcome'] + ')',
+                        json.dumps(meta), now, row['ref']))
+            out.append(row['ref'])
+        return out
 
     def claim(self, slot, now, *, allow_new, limit=10):
         """Claim up to `limit` runnable jobs.
@@ -137,6 +301,7 @@ class Store:
             if not allow_new:
                 raise Conflict('New jobs are claimed only in the hourly pickup window (:00 through :09 Phoenix)')
             self.revive_stranded_unposted(db, now)
+            self.archive_past(db, now)
             rows = db.execute("""SELECT * FROM queue_jobs WHERE state IN ('queued','retry') AND due<=?
                 ORDER BY COALESCE(json_extract(raw,'$.start_date'),'9999-12-31'),created,ref""", (now,)).fetchall()
             from queue_service import source_policy, booking_today
@@ -187,10 +352,15 @@ class Store:
             revived.append(row['ref'])
         return revived
 
-    def exceptions(self, limit=100):
+    def exceptions(self, limit=100, now=None):
         """Jobs a person must look at: manual, uncertain submits, and paused or
         retry-pending work. Newest first. No claim tokens."""
         with self.connect() as db:
+            if now is not None:
+                # Self-heal on every review read (the HTTP handler passes now):
+                # recover lapsed claims and archive past events first.
+                self.expire(db, now)
+                self.archive_past(db, now)
             rows = db.execute("""SELECT * FROM queue_jobs WHERE state IN
                 ('manual','submission_uncertain','awaiting_human_verification','retry')
                 ORDER BY updated DESC,ref LIMIT ?""", (limit,)).fetchall()
@@ -210,7 +380,7 @@ class Store:
                 raise Conflict('Only an in-flight or manual job can be stall-requeued')
             meta = json.loads(row['metadata'] or '{}')
             progress = meta.get('progress') or {}
-            if submitting_open(progress) or has_submission_record(progress, meta):
+            if unresolved_submits(progress) or has_submission_record(progress, meta):
                 raise Conflict('Job has submission progress; manual review required')
             meta['stall_requeue'] = {'at': now, 'previous_reason': row['reason'], 'previous_state': row['state']}
             db.execute(
@@ -251,8 +421,8 @@ class Store:
                 raise Conflict('Unknown job')
             # Owner may also pull a pre-submit retry job forward (Thomas, Nov 15
             # 2026: list opened tonight, don't wait for the hourly retry).
-            if row['state'] not in ('manual', 'retry', 'submission_uncertain'):
-                raise Conflict('Only a manual, retry or submission_uncertain job can be requeued')
+            if row['state'] not in ('manual', 'retry', 'submission_uncertain', 'expired'):
+                raise Conflict('Only a manual, retry, submission_uncertain or expired job can be requeued')
             meta = json.loads(row['metadata'] or '{}')
             progress = meta.get('progress') or {}
             if has_submission_record(progress, meta):
@@ -396,7 +566,7 @@ class Store:
         reason = (reason or '').strip()[:1000]
         if not reason:
             raise Conflict('reason required')
-        allowed = ('manual', 'retry', 'submission_uncertain', 'needs_review', 'queued')
+        allowed = ('manual', 'retry', 'submission_uncertain', 'needs_review', 'queued', 'expired')
         with self.connect() as db:
             row = db.execute('SELECT * FROM queue_jobs WHERE ref=?', (ref,)).fetchone()
             if row is None:
@@ -404,7 +574,7 @@ class Store:
             if row['state'] == 'closed':
                 return self.decode(row)
             if row['state'] not in allowed:
-                raise Conflict('Only a manual, retry, submission_uncertain, needs_review or queued job can be closed')
+                raise Conflict('Only a manual, retry, submission_uncertain, needs_review, queued or expired job can be closed')
             meta = json.loads(row['metadata'] or '{}')
             meta['owner_close'] = {'approval': approval[:200], 'at': now,
                                    'previous_state': row['state'], 'previous_reason': row['reason']}
@@ -472,8 +642,8 @@ class Store:
             row = db.execute('SELECT * FROM queue_jobs WHERE ref=?', (ref,)).fetchone()
             if row is None:
                 raise Conflict('Unknown job')
-            if row['state'] not in ('manual', 'submission_uncertain'):
-                raise Conflict('Only a manual or submission_uncertain job can be reconciled')
+            if row['state'] not in ('manual', 'submission_uncertain', 'expired'):
+                raise Conflict('Only a manual, submission_uncertain or expired job can be reconciled')
             meta = json.loads(row['metadata'] or '{}')
             raw = json.loads(row['raw'])
             bookings = self.saved_bookings(meta)
@@ -569,7 +739,38 @@ class Store:
                 waiting = metadata.get('kind') == 'unposted'
                 state = 'retry' if (waiting or row['attempts'] < 3) else 'manual'
                 due = (int(now // 3600) + 1) * 3600
+                try:
+                    retry_in = int(metadata.get('retry_in') or 0)
+                except (TypeError, ValueError):
+                    retry_in = 0
+                if retry_in:
+                    # Worker backoff for a recoverable failure (browser crash,
+                    # network, form error): sooner than the next hour.
+                    due = now + max(RETRY_IN_MIN, min(retry_in, RETRY_IN_MAX))
                 saved['last_retry'] = {'reason': reason, 'at': now}
+            elif action == 'confirm_retry':
+                # Booking verified, confirmation not delivered (HTTP 429 cap,
+                # mail API error). Retry the CONFIRMATION only: the worker
+                # reuses the saved bookings and sends just the missing email(s).
+                if state != 'assigned' or not reason:
+                    raise Conflict('Confirmation retry requires an assigned job and a reason')
+                if not self.saved_bookings(saved):
+                    raise Conflict('Confirmation retry requires a verified booking saved on the job')
+                info = dict(saved.get('confirmation_retry') or {})
+                count = int(info.get('count') or 0) + 1
+                info.update(count=count, last_reason=reason, at=now)
+                if count <= len(CONFIRM_RETRY_BACKOFF):
+                    state = 'retry'
+                    due = now + CONFIRM_RETRY_BACKOFF[count - 1]
+                    info['status'] = 'retry_scheduled'
+                    info['next_at'] = due
+                else:
+                    state = 'manual'
+                    info['status'] = 'failed'
+                    reason = (f'Booked; confirmation still not delivered after {count - 1} retries ({reason}). '
+                              'DO NOT rebook')
+                saved['confirmation_retry'] = info
+                saved['confirmation_status'] = info['status']
             elif action == 'progress':
                 # Worker checkpoint: record per-night bookings/sends as they
                 # happen so a crash or email failure never causes a rebook.

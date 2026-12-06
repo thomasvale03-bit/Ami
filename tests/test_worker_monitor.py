@@ -95,12 +95,14 @@ def test_tick_skips_while_a_run_is_in_progress(tmp_path):
     assert runs == ["sweep"]
 
 
-def test_tick_cadence_sweep_15_audit_30(tmp_path):
+def test_tick_cadence_poll_75s_audit_30min(tmp_path):
+    assert wm.SWEEP_SECONDS == 75
     api = FakeApi([])
     m, _ = mon(tmp_path, api)
     assert set(m.tick(lambda r: {}, NOW)) == {"sweep", "audit"}
-    assert m.tick(lambda r: {}, NOW + 600) is None
-    assert set(m.tick(lambda r: {}, NOW + 900)) == {"sweep"}
+    assert m.tick(lambda r: {}, NOW + 60) is None
+    assert set(m.tick(lambda r: {}, NOW + 75)) == {"sweep"}
+    assert m.tick(lambda r: {}, NOW + 100) is None
     assert set(m.tick(lambda r: {}, NOW + 1800)) == {"sweep", "audit"}
 
 
@@ -135,6 +137,82 @@ def test_live_loop_calls_monitor_between_pickups(tmp_path):
     with pytest.raises(KeyboardInterrupt):
         bw.live_loop(W(), tmp_path, clock=clock, sleep=lambda s: None, monitor=M(), heartbeat=10**9)
     assert ticks
+
+
+# --- instant pickup (Dec 5 2026) -------------------------------------------------
+
+import logging
+
+
+def test_idle_poll_is_silent_and_counts(tmp_path, caplog):
+    api = FakeApi([])
+    m, _ = mon(tmp_path, api)
+    with caplog.at_level(logging.DEBUG, logger="amy.monitor"):
+        for i in range(5):
+            m.sweep(lambda r: {}, NOW + 75 * i)
+    assert caplog.records == [] and m.polls == 5 and "5 polls" in m.poll_stats()
+
+
+def test_quiet_window_makes_no_api_calls_then_resumes_at_10(tmp_path):
+    allowed = lambda t: bw.pickup_allowed(t)  # noqa: E731
+    api = FakeApi([job("q1", "queued", created=ts(2026, 12, 4, 2, 0))])  # Fri 2 AM
+    m, _ = mon(tmp_path, api, pickup_allowed=allowed)
+    runs = []
+    for t in (ts(2026, 12, 4, 2, 0), ts(2026, 12, 4, 5, 0), ts(2026, 12, 4, 9, 59)):
+        assert "sweep" not in (m.tick(lambda r: runs.append(r) or {"handled": 1}, t) or {})
+    assert ("jobs", "queued") not in api.calls and runs == []  # audit may list; the poll does not
+    out = m.tick(lambda r: runs.append(r) or {"handled": 1}, ts(2026, 12, 4, 10, 0))
+    assert runs == ["sweep"] and out["sweep"]["refs"] == ["q1"]
+
+
+def test_poll_runs_on_monday_night_and_thursday_midnight(tmp_path):
+    api = FakeApi([job("q1", "queued", created=ts(2026, 12, 7, 3, 0))])  # Monday 3 AM
+    m, _ = mon(tmp_path, api, pickup_allowed=bw.pickup_allowed)
+    runs = []
+    m.tick(lambda r: runs.append(r) or {"handled": 1}, ts(2026, 12, 7, 3, 1))
+    assert runs == ["sweep"]
+    m2, _ = mon(tmp_path, FakeApi([job("q2", "queued")]), pickup_allowed=bw.pickup_allowed)
+    m2.tick(lambda r: runs.append(r) or {"handled": 1}, ts(2026, 12, 4, 0, 30))  # Fri 12:30 AM, still open
+    assert runs == ["sweep", "sweep"]
+    m3, _ = mon(tmp_path, FakeApi([job("q3", "queued")]), pickup_allowed=bw.pickup_allowed)
+    m3.tick(lambda r: runs.append(r) or {"handled": 1}, ts(2026, 12, 4, 1, 30))  # Fri 1:30 AM MST = 12:30 AM PST, still open
+    assert runs == ["sweep", "sweep", "sweep"]
+
+
+def test_empty_pickup_backs_off_ten_minutes(tmp_path):
+    api = FakeApi([job("q1", "queued")])
+    m, _ = mon(tmp_path, api)
+    runs = []
+    pick = lambda r: runs.append(r) or {"status": "run_done", "handled": 0}  # noqa: E731
+    m.tick(pick, NOW)
+    m.tick(pick, NOW + 75)
+    m.tick(pick, NOW + 300)
+    assert runs == ["sweep"]
+    m.tick(pick, NOW + 601)
+    assert runs == ["sweep", "sweep"]
+
+
+def test_audit_does_not_flag_quiet_window_jobs_as_stuck(tmp_path):
+    created = ts(2026, 12, 4, 2, 0)  # Fri 2 AM, quiet until 10
+    api = FakeApi([job("q1", "queued", created=created)])
+    m, _ = mon(tmp_path, api, pickup_allowed=bw.pickup_allowed)
+    wm.mark_pickup(tmp_path, ts(2026, 12, 4, 0, 30))
+    assert m.audit(now=ts(2026, 12, 4, 9, 30))["flagged"] == 0
+    assert m.audit(now=ts(2026, 12, 4, 10, 30))["flagged"] == 0  # under 45 min since 10:00, no pickup after
+    assert [i["ref"] for i in m.audit(now=ts(2026, 12, 4, 10, 50))["items"]] == ["q1"]
+
+
+def test_api_down_warns_once_per_ten_minutes(tmp_path, caplog):
+    class Down(FakeApi):
+        def jobs(self, state="queued", limit=100):
+            return 503, None
+    now = [NOW]
+    m = wm.Monitor(Down([]), tmp_path, clock=lambda: now[0], sender=lambda p: True, browser_plain=False)
+    with caplog.at_level(logging.WARNING, logger="amy.monitor"):
+        for i in range(6):
+            now[0] = NOW + 75 * i
+            m.sweep(lambda r: {}, now[0])
+    assert len([r for r in caplog.records if "HTTP 503" in r.message]) == 2  # queued + retry, once each
 
 
 # --- health --------------------------------------------------------------------

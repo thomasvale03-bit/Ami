@@ -60,12 +60,12 @@ def execution():
     return 'railway-booking-worker' if worker_claims() else 'amyi-own-desktop-only'
 
 
-def exceptions_summary(s, limit=100):
+def exceptions_summary(s, limit=100, now=None):
     """Everything a person must review, smallest useful projection first.
 
     No claim tokens; includes the guest/venue/date needed to act and the saved
     reason/progress (order IDs already booked, emails already sent)."""
-    rows = s.exceptions(limit)
+    rows = s.exceptions(limit, now=now)
     items = []
     for row in rows:
         raw, meta = row.get('raw') or {}, row.get('metadata') or {}
@@ -440,7 +440,7 @@ def handle(method, url, headers, payload, *, s=None, now=None):
                          'legacy_review_required': sum(r['review_required'] for r in legacy),
                          'intake_receipts': s.intake_listing()}
         if method == 'GET' and path == '/queue/exceptions':
-            return 200, exceptions_summary(s)
+            return 200, exceptions_summary(s, now=now)
         if method == 'GET' and path == '/queue/legacy':
             return 200, {'jobs': legacy_backlog(s), 'runnable': False}
         if method == 'GET' and path == '/queue/intake':

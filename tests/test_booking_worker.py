@@ -145,7 +145,10 @@ def test_past_dated_jobs_do_not_consume_the_claim_and_soonest_first(tmp_path, mo
     code, body = q.handle('POST', '/queue/claim', {'Authorization': 'Bearer ' + TOKEN}, {'limit': 1}, s=s, now=hourly)
     assert code == 200
     assert [j['ref'] for j in body['jobs']] == ['soon']
-    assert s.get('old')['state'] == 'manual'
+    # Dec 5 2026: a past night is archived (expired), not parked as manual.
+    assert s.get('old')['state'] == 'expired'
+    # Signed up (Nov 10) after the Nov 7 night was over: stale source date.
+    assert s.get('old')['metadata']['expired']['outcome'] == 'signed_up_after_event'
     assert s.get('later')['state'] == 'queued'
 
 
@@ -181,9 +184,13 @@ def test_booked_night_is_reused_after_email_failure_no_rebook(tmp_path):
     s.enqueue('a', raw(), NOW)
     api.send_responses = [(502, {'result': 'send failed'})]
     result = worker.run_once()
-    assert result['status'] == 'manual' and 'DO NOT rebook' in result['reason']
+    # Dec 5 2026: booked but not confirmed -> confirmation-only retry, not manual.
+    assert result['status'] == 'confirm_retry' and 'DO NOT rebook' in result['reason']
     row = s.get('a')
+    assert row['state'] == 'retry'
+    assert row['metadata']['confirmation_retry']['count'] == 1
     assert row['metadata']['progress']['bookings']['Marquee Nightclub|2026-11-25']['order_id'] == 'ORDER-1'
+    assert not row['metadata']['progress'].get('submitting')  # flag cleared once booked
     assert len(worker.tao.submits) == 1
 
 
@@ -350,8 +357,10 @@ def test_exceptions_endpoint_lists_review_work(tmp_path):
     worker.run_once()
     code, body = q.handle('GET', '/queue/exceptions', {'Authorization': 'Bearer ' + TOKEN}, None, s=s, now=NOW)
     assert code == 200
-    assert {j['ref'] for j in body['jobs']} == {'a', 'held'}
-    assert body['by_state'] == {'manual': 2}
+    # The past-dated job is archived (expired) and drops off the review list.
+    assert {j['ref'] for j in body['jobs']} == {'a'}
+    assert body['by_state'] == {'manual': 1}
+    assert s.get('held')['state'] == 'expired'
     assert 'claim_token' not in str(body)
     assert q.handle('GET', '/queue/exceptions', {}, None, s=s)[0] == 401
 
@@ -382,23 +391,53 @@ def _ts(y, mo, d, h, mi):
     return datetime(y, mo, d, h, mi, tzinfo=q.PHOENIX).timestamp()
 
 
-@pytest.mark.parametrize('day', [9, 10, 11])  # Mon-Wed Nov 9-11 2026
-def test_schedule_mon_wed_every_three_hours(day):
-    allowed = {h for h in range(24) if bw.scheduled_slot(_ts(2026, 11, day, h, 0))}
-    assert allowed == {0, 3, 6, 9, 12, 15, 18, 21}
+@pytest.mark.parametrize('day', [9, 10, 11])  # Mon-Wed Nov 9-11 2026: no quiet window
+def test_pickup_allowed_all_day_mon_wed(day):
+    assert all(bw.pickup_allowed(_ts(2026, 11, day, h, m)) for h in range(24) for m in (0, 30, 59))
 
 
-@pytest.mark.parametrize('day', [12, 13, 14, 15])  # Thu-Sun Nov 12-15 2026
-def test_schedule_thu_sun(day):
-    allowed = {h for h in range(24) if bw.scheduled_slot(_ts(2026, 11, day, h, 5))}
-    assert allowed == {0, 10, 12, 14, 16, 18, 19, 20, 21, 22, 23}
-    assert not any(bw.scheduled_slot(_ts(2026, 11, day, h, 0)) for h in range(1, 10))
+@pytest.mark.parametrize('day', [12, 13, 14, 15])  # Thu-Sun Nov 12-15 2026: PST, quiet 2:00-9:59 AM Phoenix
+def test_pickup_quiet_window_thu_sun_winter(day):
+    quiet = {h for h in range(24) if not bw.pickup_allowed(_ts(2026, 11, day, h, 0))}
+    assert quiet == set(range(2, 10))
+    assert bw.pickup_allowed(_ts(2026, 11, day, 1, 59)) and not bw.pickup_allowed(_ts(2026, 11, day, 2, 0))
+    assert not bw.pickup_allowed(_ts(2026, 11, day, 9, 59)) and bw.pickup_allowed(_ts(2026, 11, day, 10, 0))
 
 
-def test_schedule_window_and_legacy_ten_minute_option():
-    assert bw.scheduled_slot(_ts(2026, 11, 9, 3, 9)) == '2026-11-09T03'
-    assert bw.scheduled_slot(_ts(2026, 11, 9, 3, 10), window=10) is None
-    assert 'Mon Nov 09 03:00 AM' in bw.next_slot_label(_ts(2026, 11, 9, 1, 45))
+@pytest.mark.parametrize('day', [9, 10, 11, 12])  # Thu-Sun Jul 9-12 2026: PDT, quiet 1:00-9:59 AM Phoenix
+def test_pickup_quiet_window_thu_sun_summer(day):
+    quiet = {h for h in range(24) if not bw.pickup_allowed(_ts(2026, 7, day, h, 0))}
+    assert quiet == set(range(1, 10))
+    assert bw.pickup_allowed(_ts(2026, 7, day, 0, 59)) and not bw.pickup_allowed(_ts(2026, 7, day, 1, 0))
+    assert not bw.pickup_allowed(_ts(2026, 7, day, 9, 59)) and bw.pickup_allowed(_ts(2026, 7, day, 10, 0))
+
+
+def test_quiet_window_starts_at_1am_pacific_via_zoneinfo():
+    """Start hour is 1 AM America/Los_Angeles converted to Phoenix, not a month table."""
+    from zoneinfo import ZoneInfo
+    pacific = ZoneInfo("America/Los_Angeles")
+    # Winter: 1 AM PST = 2 AM Phoenix. Summer: 1 AM PDT = 1 AM Phoenix.
+    # DST 2026: starts Sun Mar 8, ends Sun Nov 1.
+    def start_hour(y, mo, d):
+        return datetime(y, mo, d, 1, 0, tzinfo=pacific).astimezone(q.PHOENIX).hour
+    assert start_hour(2026, 11, 13) == 2 and start_hour(2026, 7, 10) == 1
+    assert start_hour(2026, 3, 8) == 2   # spring-forward Sunday, still PST at 1 AM
+    assert start_hour(2026, 11, 1) == 1  # fall-back Sunday, first 1 AM is still PDT
+    # And pickup_allowed agrees with that converted hour (Thu-Sun only).
+    assert bw.pickup_allowed(_ts(2026, 11, 13, start_hour(2026, 11, 13) - 1, 59))
+    assert not bw.pickup_allowed(_ts(2026, 11, 13, start_hour(2026, 11, 13), 0))
+    assert bw.pickup_allowed(_ts(2026, 7, 10, start_hour(2026, 7, 10) - 1, 59))
+    assert not bw.pickup_allowed(_ts(2026, 7, 10, start_hour(2026, 7, 10), 0))
+    assert bw.pickup_allowed(_ts(2026, 3, 8, 1, 59)) and not bw.pickup_allowed(_ts(2026, 3, 8, 2, 0))
+    assert bw.pickup_allowed(_ts(2026, 11, 1, 0, 59)) and not bw.pickup_allowed(_ts(2026, 11, 1, 1, 0))
+
+
+def test_next_pickup_label():
+    assert bw.next_pickup_label(_ts(2026, 11, 13, 3, 30)) == 'Fri Nov 13 10:00 AM MST'
+    assert bw.next_pickup_label(_ts(2026, 11, 13, 1, 30)) == 'now'  # winter: still before 1 AM Pacific
+    assert bw.next_pickup_label(_ts(2026, 11, 13, 10, 0)) == 'now'
+    assert bw.next_pickup_label(_ts(2026, 11, 16, 3, 30)) == 'now'  # Monday
+    assert bw.next_pickup_label(_ts(2026, 7, 10, 1, 30)) == 'Fri Jul 10 10:00 AM MST'  # summer quiet
 
 
 def test_run_pickup_clears_queue_one_job_at_a_time(tmp_path):
@@ -419,11 +458,6 @@ def test_run_pickup_clears_queue_one_job_at_a_time(tmp_path):
     assert len(api.sent) == 6
 
 
-def test_run_window_widened_to_thirty_minutes():
-    assert bw.scheduled_slot(_ts(2026, 11, 9, 6, 29)) == '2026-11-09T06'
-    assert bw.scheduled_slot(_ts(2026, 11, 9, 6, 30)) is None
-
-
 class CountingWorker:
     def __init__(self):
         self.runs = 0
@@ -433,23 +467,35 @@ class CountingWorker:
         return {'status': 'run_done', 'handled': 0}
 
 
-def test_pickup_step_once_per_hour_even_across_restart(tmp_path):
+def test_pickup_step_only_runs_on_kick_and_never_in_quiet_window(tmp_path):
     w = CountingWorker()
     state = bw.SlotState(tmp_path)
     t = _ts(2026, 11, 9, 6, 3)
-    assert bw.pickup_step(w, state, t)[0] == '2026-11-09T06'
-    assert bw.pickup_step(w, state, t + 60) == (None, None)
-    assert bw.pickup_step(w, bw.SlotState(tmp_path), t + 120, kicked=True) == (None, None)  # restart + kick
-    assert w.runs == 1
-    assert bw.pickup_step(w, state, _ts(2026, 11, 9, 7, 0), kicked=True) == (None, None)  # not scheduled
-    assert w.runs == 1
+    assert bw.pickup_step(w, state, t) == (None, None)  # no scheduled runs any more
+    assert w.runs == 0
+    assert bw.pickup_step(w, state, t, kicked=True)[0] is not None
+    assert bw.pickup_step(w, state, t + 60, kicked=True)[0] is not None  # no once-per-hour gate
+    assert w.runs == 2 and state.last() is None
+    assert bw.pickup_step(w, state, _ts(2026, 11, 13, 3, 0), kicked=True) == (None, None)  # Fri 3 AM
+    assert w.runs == 2
 
 
-def test_live_loop_uses_wall_clock_after_vm_pause(tmp_path):
-    """A paused VM resumes with wall time jumped ahead: the next short step
-    sees the new time and runs the slot (late but inside the window)."""
-    w = CountingWorker()
-    times = iter([_ts(2026, 11, 9, 2, 58), _ts(2026, 11, 9, 2, 59), _ts(2026, 11, 9, 3, 17), _ts(2026, 11, 9, 3, 18)])
+class PollMonitor:
+    """Stands in for worker_monitor.Monitor: counts ticks."""
+    sweep_every, audit_every = 75, 1800
+
+    def __init__(self):
+        self.ticks = []
+
+    def tick(self, run_pickup, now=None):
+        self.ticks.append(now)
+
+
+def test_live_loop_uses_wall_clock_and_ticks_monitor_every_step(tmp_path):
+    """A paused VM resumes with wall time jumped ahead; every step re-reads the clock."""
+    w, m = CountingWorker(), PollMonitor()
+    times = iter([_ts(2026, 11, 9, 2, 58), _ts(2026, 11, 9, 2, 58), _ts(2026, 11, 9, 2, 59),
+                  _ts(2026, 11, 9, 3, 17), _ts(2026, 11, 9, 3, 17), _ts(2026, 11, 9, 3, 18)])
     calls = []
 
     def clock():
@@ -459,8 +505,9 @@ def test_live_loop_uses_wall_clock_after_vm_pause(tmp_path):
             raise KeyboardInterrupt
 
     with pytest.raises(KeyboardInterrupt):
-        bw.live_loop(w, tmp_path, step=5, clock=clock, sleep=calls.append)
-    assert w.runs == 1 and calls == [5, 5, 5]  # startup log read the clock once
+        bw.live_loop(w, tmp_path, step=5, clock=clock, sleep=calls.append, monitor=m, heartbeat=10**9)
+    assert w.runs == 0 and calls == [5, 5]  # idle loop launches nothing itself
+    assert m.ticks == [_ts(2026, 11, 9, 2, 59), _ts(2026, 11, 9, 3, 17)]  # each tick saw the fresh wall clock
 
 
 def test_kick_file_triggers_run_in_window(tmp_path):
@@ -581,11 +628,11 @@ def test_cdp_retry_goes_manual_if_browser_stays_down(tmp_path, monkeypatch):
     s, api, worker = make(tmp_path, tao=Down())
     s.enqueue('a', raw(), NOW)
     result = worker.run_once()
-    # One in-process retry, then leave the job queued for the next pickup
-    # rather than parking it as manual (the browser may be back by then).
+    # Up to 3 tries in process (2 restarts with backoff), then leave the job
+    # queued for a backoff retry rather than parking it as manual.
     assert result['status'] == 'retry', result
-    assert restarts == [1]
-    assert 'left queued for the next pickup' in result['reason']
+    assert restarts == [1, 1]
+    assert 'auto-retry after 3 tries' in result['reason']
     assert s.get('a')['state'] == 'retry'
 
 
@@ -636,8 +683,8 @@ def test_timeout_before_submit_leaves_queued_if_retry_fails(tmp_path, monkeypatc
     s.enqueue('a', raw(), NOW)
     result = worker.run_once()
     assert result['status'] == 'retry', result
-    assert restarts == [1]
-    assert 'left queued for the next pickup' in result['reason']
+    assert restarts == [1, 1]
+    assert 'auto-retry after 3 tries' in result['reason']
     assert s.get('a')['state'] == 'retry'
 
 
@@ -653,7 +700,7 @@ def test_navigation_error_before_submit_is_retryable(tmp_path, monkeypatch):
     s.enqueue('a', raw(), NOW)
     result = worker.run_once()
     assert result['status'] == 'retry', result
-    assert restarts == [1]
+    assert restarts == [1, 1]
     assert s.get('a')['state'] == 'retry'
 
 
