@@ -775,6 +775,49 @@ class Worker:
             kind=kind, retry_in=UNEXPECTED_REQUEUE_SECONDS if kind == "recoverable" else 900,
         ))
 
+    def _check_guest_details(self, job, ref, token, raw):
+        """Tom's Dec 5 2026 spec sec 7: never book on an emoji-only/invalid name or
+        a malformed ZIP and never invent details. Ask the guest ONCE (PME
+        branded, Tom's LAVO wording), then keep the job pending until the
+        corrected details arrive (owner-correct requeues it). Nothing submitted."""
+        import guest_validation as gv
+        codes = gv.problems(raw)
+        if not codes:
+            return
+        if "email" in codes:
+            raise Stop("manual", "Guest email is missing or invalid, so the guest cannot be asked for a correction; "
+                       "nothing submitted", kind="invalid_details")
+        base = ref.split(":")[0]
+        key = f"{ref}|correction"
+        sent = (self.ledger.get(key) or {}).get("message_id") or \
+            (((job.get("metadata") or {}).get("progress") or {}).get("correction") or {}).get("message_id")
+        if base in gv.NO_CORRECTION_EMAIL_REFS:
+            sent = sent or "asked-by-hand"
+        if not sent:
+            from config import venues as venue_cfg
+            provider = venue_cfg.provider_label((raw.get("venues") or [""])[0])
+            payload = gv.correction_email(raw, codes, provider=provider)
+            try:
+                code, body = self.api.send_branded(payload)
+            except (OSError, ValueError) as exc:
+                code, body = None, {"result": type(exc).__name__}
+            result = (body or {}).get("result") if isinstance(body, dict) else None
+            if code == 200 and isinstance(result, dict) and result.get("sent") and result.get("id"):
+                sent = str(result["id"])
+            elif code == 200 and (isinstance(result, dict) and result.get("duplicate")):
+                sent = str((result.get("prior") or {}).get("id") or "duplicate")
+            else:
+                raise Stop("retry", f"Guest details need a correction ({', '.join(codes)}) but the correction email "
+                           f"did not send (HTTP {code}); will retry, nothing submitted", kind="form_error",
+                           retry_in=900)
+            entry = {"message_id": sent, "codes": codes, "sent_at": self.now()}
+            self.ledger.put(key, entry)
+            if token:
+                self.api.update(ref, token, "progress", {"progress": {"correction": entry}})
+            log.info("Job %s: correction email sent to the guest (%s)", ref, ", ".join(codes))
+        raise Stop("retry", f"Waiting for the guest to send valid details ({', '.join(codes)}); correction email "
+                   "sent once, nothing submitted", kind="awaiting_customer")
+
     @staticmethod
     def _safe_nights(raw):
         try:
@@ -799,6 +842,7 @@ class Worker:
         reason = queue_service.source_policy(ref, raw, today)
         if reason:
             raise Stop("manual", reason)
+        self._check_guest_details(job, ref, token, raw)
         from config import rules
         waiting = []
         self._booked_so_far = []
@@ -1454,6 +1498,11 @@ class Worker:
 
     def _book_tao(self, ref, venue, night, request, rehearse, token, partial):
         import tao_portal
+        from config import venues as venue_cfg
+        if venue_cfg.never_tao(venue):
+            # Central venue config: Scottsdale / urvenue / door venues never go to TAO.
+            raise Stop("manual", f"{venue} is not a TAO venue ({venue_cfg.provider_for(venue) or 'unknown'}); "
+                       "nothing submitted to TAO")
         key = night_key(ref, venue, night)
         night_date = date.fromisoformat(night)
         posted = self.tao.posted(venue, night_date)

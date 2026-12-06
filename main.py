@@ -351,6 +351,7 @@ def collect_scottsdale_door_orders(service, venue, tonight, cutoff=None, stats=N
             "ticket": ticket,
             "order_number": order_no,
             "night": sd,
+            "promoter": _door_attribution(raw),
         })
     # Gmail only holds the last ~14 days of signup mail, so a guest who signed
     # up further ahead (Jeremy Diebert: Nov 9 for Riot House Dec 13) dropped off
@@ -375,6 +376,7 @@ def collect_scottsdale_door_orders(service, venue, tonight, cutoff=None, stats=N
             "ticket": ((raw.get("posh") or {}).get("ticket") or "").strip(),
             "order_number": order_no,
             "night": sd,
+            "promoter": _door_attribution(raw),
         })
     # A guest who bought on Posh and also filled in the website form is one
     # party: keep the Posh order, drop the website copy for the same email+night.
@@ -383,6 +385,15 @@ def collect_scottsdale_door_orders(service, venue, tonight, cutoff=None, stats=N
     for o in orders:
         o.pop("night", None)
     return orders
+
+
+def _door_attribution(raw):
+    """Promoter credit for the Scottsdale door list (central venue config)."""
+    try:
+        from config import venues as venue_cfg
+        return venue_cfg.attribution(raw)
+    except Exception:
+        return "Playmaker"
 
 
 def _int_or_zero(value):
@@ -481,6 +492,7 @@ def send_scottsdale_door_lists(service, mode, now=None):
                     f"{o['name']} – {party} "
                     f"({_count_label(o['women'], 'girl', 'girls')} / "
                     f"{_count_label(o['men'], 'guy', 'guys')})"
+                    + (f" – via {o['promoter']}" if o.get("promoter") and o.get("promoter") != "Playmaker" else "")
                 )
             text = (
                 heading
