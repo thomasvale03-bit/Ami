@@ -35,6 +35,9 @@ DEC31_TICKETS = [
     ("Calvin Harris at XS Nightclub",
      "https://booketing.com/microsite/playmaker/event/719/1115/calvin-harris"
      "?eventcode=EVE111500020261231"),
+    ("Tiësto at LIV Las Vegas",
+     "https://grootnightlife.com/microsite/playmaker/event/2268/1121561/ti-sto-nye"
+     "?eventcode=EVE112156100020261231"),
 ]
 DEC31_URLS = [u for _label, u in DEC31_TICKETS]
 NYE_SUBJECT = "New Year's Eve tickets - all venues"
