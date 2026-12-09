@@ -198,3 +198,32 @@ class LivXsSectionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ZoukHeadingTests(unittest.TestCase):
+    def test_heading_adds_zouk_only_when_zouk_event_present(self):
+        self.assertEqual(w.liv_xs_heading({"events": [{"venue": "LIV"}, {"venue": "XS"}]}), "LIV & XS")
+        self.assertEqual(w.liv_xs_heading(None), "LIV & XS")
+        self.assertEqual(w.liv_xs_heading({"events": [{"venue": "LIV"}, {"venue": "ZOUK"}]}), "LIV, XS & ZOUK")
+
+    def test_zouk_events_render_in_html_and_text(self):
+        start, end = w.week_window(WEDNESDAY)
+        with tempfile.TemporaryDirectory() as data:
+            shutil.copy(os.path.join(FIXTURE, "top_picks.json"), data)
+            shutil.copy(os.path.join(FIXTURE, "also_this_week.json"), data)
+            _write(os.path.join(data, "liv_xs.json"), {
+                "week_start": start.isoformat(), "enabled": True,
+                "events": [
+                    {"venue": "LIV", "date": "2026-10-16", "weekday": "Fri", "event": "SOSA"},
+                    {"venue": "ZOUK", "date": "2026-10-17", "weekday": "Sat", "event": "Rodeo World",
+                     "rules": "Ladies and guys comp until 1:30 AM, doors 10:30 PM."},
+                ],
+            })
+            with tempfile.TemporaryDirectory() as fl:
+                _flyers(fl)
+                _, text, html, _, _ = w.build(WEDNESDAY, data, fl, {})
+        self.assertIn("LIV, XS & ZOUK", text)
+        self.assertIn("LIV, XS &amp; ZOUK", html)
+        self.assertIn("Rodeo World @ ZOUK", text)
+        self.assertIn("ZOUK · Rodeo World", html)
+        self.assertIn("comp until 1:30 AM, doors 10:30 PM", html)

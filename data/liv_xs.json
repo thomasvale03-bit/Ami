@@ -30,6 +30,22 @@
       "date": "2026-12-12",
       "weekday": "Sat",
       "event": "Diplo presents Thomas Wesley"
+    },
+    {
+      "venue": "ZOUK",
+      "date": "2026-12-11",
+      "weekday": "Fri",
+      "event": "Rodeo World: DJ Diesel aka Shaq",
+      "rules": "Ladies and guys comp until 1:30 AM, doors 10:30 PM.",
+      "flyer": "261211_ZOUK_Rodeo-World-DJ-Diesel-Shaq.jpg"
+    },
+    {
+      "venue": "ZOUK",
+      "date": "2026-12-12",
+      "weekday": "Sat",
+      "event": "Rodeo World: Don Toliver Octane Edition",
+      "rules": "Ladies and guys comp until 1:30 AM, doors 10:30 PM.",
+      "flyer": "261212_ZOUK_Rodeo-World-Don-Toliver.jpg"
     }
   ],
   "notes": []

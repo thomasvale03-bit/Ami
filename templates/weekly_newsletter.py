@@ -492,6 +492,15 @@ def _lineup_grid(items):
             f'cellpadding="0" cellspacing="0" border="0">{rows}</table></td></tr>')
 
 
+def liv_xs_heading(liv_xs):
+    """Section heading for the LIV/XS(/ZOUK) block: "LIV, XS & ZOUK" when any
+    listed event is at ZOUK (venue "ZOUK"), otherwise "LIV & XS" as before."""
+    for e in (liv_xs or {}).get("events") or []:
+        if (e.get("venue") or "").strip().upper().startswith("ZOUK"):
+            return "LIV, XS & ZOUK"
+    return "LIV & XS"
+
+
 def _liv_xs_html(liv_xs):
     """Compact LIV & XS rules block. Weekly lineup flyers live in the top
     LINEUP grid; individual night flyers are omitted so they are not shown
@@ -500,7 +509,7 @@ def _liv_xs_html(liv_xs):
         return ""
     H = lambda t: (f'<tr><td style="padding:14px 14px 2px;"><p style="margin:0;{F}font-size:11px;letter-spacing:4px;'
                    f'text-transform:uppercase;color:#D4AF37;font-weight:700;">{t}</p></td></tr>')
-    parts = [H("LIV &amp; XS")]
+    parts = [H(html.escape(liv_xs_heading(liv_xs)))]
     rows = []
     for e in liv_xs.get("events") or []:
         label = html.escape(f"{e['weekday']} {date.fromisoformat(e['date']).day} · {e['venue']} · {e['event']}")
@@ -566,7 +575,7 @@ def render_text(start, end, picks, also, liv_xs=None):
              "Big names, best rooms, and you're on the list.", "", "DON'T MISS"]
     lines += [f"• {_day(p['date'])} — {p['artist']} @ {p['venue']}" for p in picks]
     if liv_xs:
-        lines += ["", "LIV & XS"]
+        lines += ["", liv_xs_heading(liv_xs)]
         for e in liv_xs.get("events") or []:
             row = f"{e['weekday']} {date.fromisoformat(e['date']).day} — {e['event']} @ {e['venue']}"
             if e.get("rules"):
