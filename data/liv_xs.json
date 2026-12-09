@@ -1,48 +1,35 @@
 {
-  "week_start": "2026-12-01",
+  "week_start": "2026-12-08",
   "enabled": true,
-  "lineup_flyer": "261201_LIV_weekend-lineup.jpg",
-  "xs_lineup_flyer": "261201_XS_weekend-lineup.jpg",
+  "lineup_flyer": "261208_LIV_weekend-lineup.jpg",
+  "xs_lineup_flyer": "261208_XS_weekend-lineup.jpg",
   "events": [
     {
       "venue": "LIV",
-      "date": "2026-12-04",
+      "date": "2026-12-11",
       "weekday": "Fri",
-      "event": "Knock2",
-      "rules": "Ladies and guys comp with open bar, list until 1:30 AM.",
-      "flyer": "261204_LIV_Knock2.jpg"
+      "event": "Layton Giordani",
+      "rules": "Ladies and guys comp with open bar, list until 2:00 AM.",
+      "flyer": "261211_LIV_Layton-Giordani.jpg"
     },
     {
       "venue": "LIV",
-      "date": "2026-12-05",
+      "date": "2026-12-12",
       "weekday": "Sat",
-      "event": "Westend",
-      "rules": "Ladies and guys comp with open bar, list until 2:00 AM.",
-      "flyer": "261205_LIV_Westend.jpg"
-    },
-    {
-      "venue": "LIV",
-      "date": "2026-12-06",
-      "weekday": "Sun",
-      "event": "DJ Five",
-      "rules": "Ladies and guys comp with open bar, list until 2:00 AM.",
-      "flyer": "261206_LIV_DJ-Five.jpg"
+      "event": "Dom Dolla",
+      "rules": "Ladies and guys comp with open bar, list until 2:00 AM."
     },
     {
       "venue": "XS",
-      "date": "2026-12-04",
+      "date": "2026-12-11",
       "weekday": "Fri",
-      "event": "Kaskade",
-      "rules": "Ladies free until 1 AM; guys free until 12 AM, reduced until 1 AM.",
-      "flyer": "261204_XS_Kaskade.jpg"
+      "event": "Marshmello"
     },
     {
       "venue": "XS",
-      "date": "2026-12-05",
+      "date": "2026-12-12",
       "weekday": "Sat",
-      "event": "Diplo",
-      "rules": "Ladies free until 1 AM; guys free until 12 AM, reduced until 1 AM.",
-      "flyer": "261205_XS_Diplo.jpg"
+      "event": "Diplo presents Thomas Wesley"
     }
   ],
   "notes": []

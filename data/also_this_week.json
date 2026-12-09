@@ -1,95 +1,54 @@
 {
- "week_start": "2026-12-01",
- "note": "Verified Dec 2 from TAO ALL VENUE WEEKLY ASSETS Dropbox (Nov 25-Dec 1 and Dec 2-8 folders). No separate Daylife lineup this week; dayclub slot uses the Marquee Dayclub Dome Week 1 flyer.",
+ "week_start": "2026-12-08",
+ "note": "Verified Dec 9 from TAO ALL VENUE WEEKLY ASSETS Dropbox (Dec 9-15 folder; official Tue-Mon week Dec 8-14). No separate Daylife lineup this week. OMNIA Tue Dec 15 Rob Guson is next week and left out. Picks are removed automatically.",
  "nights": [
   {
-   "date": "2026-12-02",
+   "date": "2026-12-09",
    "events": [
-    [
-     "Hakkasan",
-     "R&Bae Wednesdays"
-    ],
-    [
-     "Marquee",
-     "lowKEY: Lema"
-    ]
+    ["Hakkasan", "R&Bae Wednesdays"],
+    ["Marquee", "lowKEY: L'Core"]
    ]
   },
   {
-   "date": "2026-12-03",
+   "date": "2026-12-10",
    "events": [
-    [
-     "TAO",
-     "Worship Thursdays: DJ Bonics"
-    ]
+    ["TAO", "Worship Thursdays: Maria Romano"],
+    ["Hakkasan", "Eric D-Lux"]
    ]
   },
   {
-   "date": "2026-12-04",
+   "date": "2026-12-11",
    "events": [
-    [
-     "Marquee",
-     "13lackbeard"
-    ],
-    [
-     "Hakkasan",
-     "DJ Bonics"
-    ],
-    [
-     "TAO",
-     "CLA"
-    ]
+    ["OMNIA", "Twinsick"],
+    ["Marquee", "Beatbreaker"],
+    ["Hakkasan", "DJ Five"],
+    ["TAO", "Joe Maz"],
+    ["Marquee Dayclub Dome", "Bimbo Jones"]
    ]
   },
   {
-   "date": "2026-12-05",
+   "date": "2026-12-12",
    "events": [
-    [
-     "Marquee",
-     "Brook Evers"
-    ],
-    [
-     "Hakkasan",
-     "Beatbreaker"
-    ],
-    [
-     "TAO",
-     "DJ Spider"
-    ],
-    [
-     "Marquee Dayclub Dome",
-     "Murda Beatz"
-    ],
-    [
-     "LAVO Party Brunch",
-     "Buck Wild"
-    ]
+    ["Marquee", "Ne-Yo"],
+    ["OMNIA", "Alesso"],
+    ["TAO", "Beatbreaker"],
+    ["Hakkasan", "Justin Credible"],
+    ["Marquee Dayclub Dome", "Discip"],
+    ["LAVO Party Brunch", "Naughty List"]
    ]
   },
   {
-   "date": "2026-12-06",
+   "date": "2026-12-13",
    "events": [
-    [
-     "OMNIA",
-     "Deseo Latin Sundays: Yo Yolie"
-    ],
-    [
-     "TAO",
-     "Ritual Sundays"
-    ],
-    [
-     "Marquee Dayclub Dome",
-     "Party Pupils"
-    ]
+    ["OMNIA", "Deseo Latin Sundays: Yo Yolie"],
+    ["TAO", "Ritual Sundays: DJ Brees"],
+    ["Marquee Dayclub Dome", "Poolside Sundays: DJ Puffy"]
    ]
   },
   {
-   "date": "2026-12-07",
+   "date": "2026-12-14",
    "events": [
-    [
-     "Marquee",
-     "Marquee Mondays: Vice"
-    ]
+    ["Marquee", "Marquee Mistletoe: Justin Credible"]
    ]
   }
  ]

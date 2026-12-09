@@ -1,20 +1,20 @@
 {
-  "week_start": "2026-12-01",
+  "week_start": "2026-12-08",
   "picks": [
     {
-      "date": "2026-12-03",
-      "venue": "Hakkasan Nightclub",
-      "artist": "Tyga"
+      "date": "2026-12-11",
+      "venue": "OMNIA Nightclub",
+      "artist": "Twinsick"
     },
     {
-      "date": "2026-12-04",
+      "date": "2026-12-12",
+      "venue": "Marquee Nightclub",
+      "artist": "Ne-Yo"
+    },
+    {
+      "date": "2026-12-12",
       "venue": "OMNIA Nightclub",
       "artist": "Alesso"
-    },
-    {
-      "date": "2026-12-05",
-      "venue": "OMNIA Nightclub",
-      "artist": "Chris Lake"
     }
   ]
 }
