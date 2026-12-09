@@ -20,6 +20,7 @@ import io
 import json
 import logging
 import os
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -33,6 +34,7 @@ STATUSES = ("opted_in", "opted_out")
 ACTIONS = {"optin": "opted_in", "unsubscribe": "opted_out"}
 DEFAULT_BASE = "https://amy-production-1616.up.railway.app"
 CACHE_SECONDS = 300
+EMAIL_RE = re.compile(r"^[^\s@,;<>\"']+@[^\s@,;<>\"']+\.[^\s@,;<>\"']{2,}$")
 
 
 def secret():
@@ -158,6 +160,28 @@ class GmailStore:
 
     def is_opted_out(self, email):
         return self.status(email) == "opted_out"
+
+
+def is_valid_email(email):
+    e = norm(email)
+    return bool(e) and len(e) <= 254 and bool(EMAIL_RE.match(e))
+
+
+def subscribe(store, email, name="", source="website", respect_opt_out=False):
+    """Opt an address in. Returns "subscribed", "already" (already opted in,
+    nothing written: deduped), "opted_out" (respect_opt_out and they had
+    unsubscribed: left alone) or "invalid". Newest record per email wins, so an
+    explicit sign-up re-subscribes someone who unsubscribed earlier."""
+    if not is_valid_email(email):
+        return "invalid"
+    cur = store.all().get(norm(email))
+    status = cur.get("status") if cur else None
+    if status == "opted_in":
+        return "already"
+    if status == "opted_out" and respect_opt_out:
+        return "opted_out"
+    store.record(email, name, "opted_in", source)
+    return "subscribed"
 
 
 def export(records, fmt="json"):

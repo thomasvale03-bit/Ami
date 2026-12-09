@@ -1662,7 +1662,8 @@ def make_handler(intake, store=None):
 
         def do_OPTIONS(self):
             origin = self._cors()
-            if urlparse(self.path).path.rstrip("/") != "/webhooks/website" or not origin or not website_enabled():
+            if (urlparse(self.path).path.rstrip("/") not in ("/webhooks/website", "/newsletter/subscribe")
+                    or not origin or not website_enabled()):
                 return self._reply(404, "not found")
             self.send_response(204)
             self.send_header("Access-Control-Allow-Origin", origin)
@@ -1699,6 +1700,8 @@ def make_handler(intake, store=None):
                 except Exception:
                     log.exception("Website form failed")
                     code, text = 500, "error"
+                if code == 200 and payload.get("newsletter") in (True, "true", "1", 1):
+                    self._newsletter_checkbox(payload)
             data = json.dumps({"ok": code == 200, "result": text}).encode()
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
@@ -1707,6 +1710,63 @@ def make_handler(intake, store=None):
             self.send_header("Vary", "Origin")
             self.end_headers()
             self.wfile.write(data)
+
+        def _newsletter_checkbox(self, payload):
+            """Guest-list "sign up for the newsletter" box. Never affects the
+            guest-list result; someone who unsubscribed earlier stays out."""
+            if store is None:
+                return
+            try:
+                name = " ".join(str(payload.get(k) or "").strip() for k in ("first_name", "last_name")).strip()
+                res = newsletter.subscribe(store, str(payload.get("email") or ""), name,
+                                           "website_guestlist", respect_opt_out=True)
+                log.info("Newsletter checkbox on guest-list form: %s", res)
+            except Exception:
+                log.exception("Newsletter checkbox sign-up failed (guest list unaffected)")
+
+        def _newsletter_subscribe(self):
+            """Public email box on the site: POST /newsletter/subscribe {email, name?, company?}."""
+            if not website_enabled():
+                return self._reply(404, "not found")
+            origin = self._cors()
+            if not origin:
+                return self._reply(403, "origin not allowed")
+            ip = (self.headers.get("X-Forwarded-For") or self.client_address[0]).split(",")[0].strip()
+
+            def out(code, body):
+                data = json.dumps(body).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
+                self.end_headers()
+                self.wfile.write(data)
+
+            if not website_rate_ok("newsletter:" + ip, per_ip=10, total=300):
+                return out(429, {"ok": False, "result": "slow down"})
+            length = int(self.headers.get("Content-Length") or 0)
+            if length <= 0 or length > 4096:
+                return out(400, {"ok": False, "result": "bad body"})
+            try:
+                payload = json.loads(self.rfile.read(length).decode())
+                if not isinstance(payload, dict):
+                    raise ValueError
+            except ValueError:
+                return out(400, {"ok": False, "result": "bad json"})
+            if payload.get("company"):  # honeypot: look successful, store nothing
+                return out(200, {"ok": True, "result": "subscribed"})
+            if store is None:
+                return out(503, {"ok": False, "result": "unavailable"})
+            try:
+                res = newsletter.subscribe(store, str(payload.get("email") or ""),
+                                           str(payload.get("name") or ""), "website_signup")
+            except Exception:
+                log.exception("Newsletter subscribe failed")
+                return out(502, {"ok": False, "result": "error"})
+            if res == "invalid":
+                return out(400, {"ok": False, "result": "invalid email"})
+            return out(200, {"ok": True, "result": res})
 
         def _job_done(self, ref):
             headers = {k.lower(): v for k, v in self.headers.items()}
@@ -1741,6 +1801,8 @@ def make_handler(intake, store=None):
                 return self._job_done(_p[len("/jobs/"):-len("/done")])
             if urlparse(self.path).path.rstrip("/") == "/webhooks/website":
                 return self._website()
+            if urlparse(self.path).path.rstrip("/") == "/newsletter/subscribe":
+                return self._newsletter_subscribe()
             if urlparse(self.path).path.rstrip("/") == "/send-branded":
                 return self._send_branded()
             if urlparse(self.path).path.rstrip("/") == "/unsubscribe":  # RFC 8058 one-click
