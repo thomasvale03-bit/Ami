@@ -70,8 +70,8 @@ def update_subject(subject, bookings):
     # urvenue refs (UV-...) are internal and never shown to the guest; those
     # nights are named by venue + date instead, which keeps each update's
     # subject unique for /send-branded dedupe (Thomas, Nov 21 2026).
-    ids = sorted({i[:8] for b in bookings if b.get("order_id") and not is_urvenue(b) and not is_tao_no_order(b) for i in order_ids_of(b)})
-    uv = sorted({(b["date"], b["venue"]) for b in bookings if is_urvenue(b) or is_tao_no_order(b)})
+    ids = sorted({i[:8] for b in bookings if b.get("order_id") and not _hides_order_id(b) for i in order_ids_of(b)})
+    uv = sorted({(b["date"], b["venue"]) for b in bookings if _hides_order_id(b)})
     parts = ([f"Order {' + '.join(ids)}"] if ids else []) + [
         f"{v} {date.fromisoformat(d).strftime('%b')} {date.fromisoformat(d).day}" for d, v in uv]
     tail = f" ({' + '.join(parts)})" if parts else ""
@@ -94,6 +94,14 @@ URVENUE_SYSTEM = "urvenue"
 
 def is_urvenue(b):
     return (b or {}).get("system") == URVENUE_SYSTEM
+
+
+SPEAKEASY_SYSTEM = "speakeasy"
+
+
+def _hides_order_id(b):
+    """urvenue and Speakeasy LIV refs are internal. Guests see the venue and date."""
+    return is_urvenue(b) or is_liv(b) or is_tao_no_order(b)
 
 
 def order_ids_of(b):
@@ -169,7 +177,10 @@ TICKET_IN_EMOJI = "\U0001F39F\uFE0F"  # 🎟️
 
 
 def is_liv(b):
-    return is_urvenue(b) and b.get("venue") in LIV_VENUES
+    """LIV door-ticket nights. Historical rows were system urvenue; new rows
+    are system speakeasy (FOOTFALL LLC on manager.spkeasy.com)."""
+    rec = b or {}
+    return rec.get("venue") in LIV_VENUES and rec.get("system") in (URVENUE_SYSTEM, SPEAKEASY_SYSTEM)
 
 
 def _liv_day(iso):
@@ -420,10 +431,16 @@ def _xs_terms_html(terms):
             + '\n      </td></tr></table>\n    </td></tr>\n\n')
 
 
+def _platform_list(b):
+    """A night booked on urvenue or Speakeasy LIV, not a TAO order."""
+    return is_urvenue(b) or is_liv(b)
+
+
 def _urvenue_html(page, bookings, email=None, rules=None):
     """urvenue nights: Wynn app steps (XS / Encore) and/or the LIV door-list
     check-in. They replace the TAO passes steps when no TAO night is in the
-    email, otherwise they are added after them."""
+    email, otherwise they are added after them. Speakeasy LIV uses the same
+    door-ticket block as the old urvenue LIV rows."""
     parts = []
     if any(is_wynn(b) for b in bookings):
         parts.append(_wynn_html(bookings, email, rules))
@@ -433,7 +450,7 @@ def _urvenue_html(page, bookings, email=None, rules=None):
         page = _inject_ticket_in_banner(page)
     if not parts:
         return page
-    only = all(is_urvenue(b) for b in bookings)
+    only = all(_platform_list(b) for b in bookings)
     a, b = page.index("<!-- How to get passes -->"), page.index("<!-- Before you go -->")
     if only:
         hero = ("Save this email and show it with your ID at check-in." if all(is_liv(x) for x in bookings)
@@ -441,7 +458,7 @@ def _urvenue_html(page, bookings, email=None, rules=None):
         page = page.replace("Follow the steps to grab your passes before you head out.", hero)
         a, b = page.index("<!-- How to get passes -->"), page.index("<!-- Before you go -->")
         return page[:a] + "".join(parts) + page[b:]
-    page = _label_tao_steps(page, [x["venue"] for x in _sorted(bookings) if not is_urvenue(x)])
+    page = _label_tao_steps(page, [x["venue"] for x in _sorted(bookings) if not _platform_list(x)])
     b = page.index("<!-- Before you go -->")
     return page[:b] + "".join(parts) + page[b:]
 
@@ -462,7 +479,7 @@ def _label_tao_steps(page, venues):
 def _card_event(b):
     """Night-card subtitle: urvenue nights also show the start time when known."""
     event = (b.get("event") or "").strip()
-    when = (b.get("event_time") or "").strip() if is_urvenue(b) else ""
+    when = (b.get("event_time") or "").strip() if _platform_list(b) else ""
     return " \u00b7 ".join(x for x in (event, when) if x) or b.get("event")
 
 
@@ -482,7 +499,7 @@ def guest_email(request, bookings, update=False, pending=None):
     lines = []
     for b in sorted(bookings, key=lambda b: (b["date"], b["venue"])):
         event = (b.get("event") or "").strip()
-        if is_urvenue(b) or is_tao_no_order(b):
+        if _platform_list(b) or is_tao_no_order(b):
             show = ", ".join(x for x in (event, (b.get("event_time") or "").strip()) if x)
             inner = f"{show} — on the guest list" if show else "on the guest list"
         else:
@@ -554,7 +571,9 @@ def team_email(ref, raw, request, bookings, update=False, pending=None):
                           f"booked here because {b['split_of']} could not take it")
         nights.append(f"{_long(b['date'])} — {b['venue']}" + (f" ({event}{when})" if event else "")
                       + party_bit
-                      + (f"\n✅ Added to the {b['venue']} guest list on urvenue ({b.get('list_item') or 'General List'}, "
+                      + (f"\n✅ Added to the {b['venue']} guest list on Speakeasy Manager "
+                         f"(FOOTFALL LLC) — Ref {b['order_id']}" if is_liv(b) and b.get("system") == SPEAKEASY_SYSTEM
+                         else f"\n✅ Added to the {b['venue']} guest list on urvenue ({b.get('list_item') or 'General List'}, "
                          f"owner Thomas Vale) — Ref {b['order_id']}" if is_urvenue(b)
                          else f"\n✅ Signed up — {b['order_id']}" if is_tao_no_order(b)
                          else f"\n✅ Signed up — Order ID {order_label(b)}")

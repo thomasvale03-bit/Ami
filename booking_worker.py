@@ -198,7 +198,7 @@ class DraisBooker:
     """SpeakeasyGo manager: add name + party to the listing date, verify the
     row appears. Unused in live (Drai's is email-only)."""
 
-    LIST_URL = "https://manager.speakeasygo.com/guest-details?date={d}"
+    LIST_URL = "https://manager.spkeasy.com/guest-details?date={d}"
 
     def add(self, listing_date, first, last, male, female, *, rehearse, screenshot_path, before_submit):
         import speakeasy
@@ -237,13 +237,27 @@ class DraisBooker:
 
 
 class UrvenueBooker:
-    """urvenue.me (UrGuestlist): LIV, LIV Beach, XS, Encore Beach Club (+ At
-    Night). See urvenue.py."""
+    """urvenue.me (UrGuestlist): XS, Encore Beach Club (+ At Night).
+    LIV is SpeakeasyBooker. See urvenue.py."""
 
     def add(self, venue, night, guest, *, ref, rehearse, screenshot_path, before_submit):
         import urvenue
+        from config import rules
+        if rules.is_speakeasy_liv(venue):
+            raise urvenue.UrvenueError(
+                f"{venue} guest list is on Speakeasy Manager (FOOTFALL LLC), not urvenue")
         return urvenue.add_guest(venue, night, guest, ref=ref, rehearse=rehearse,
                                  screenshot_path=screenshot_path, before_submit=before_submit)
+
+
+class SpeakeasyBooker:
+    """Speakeasy Manager (manager.spkeasy.com), FOOTFALL LLC: LIV Nightclub
+    and LIV Beach. See speakeasy.add_liv_guest."""
+
+    def add(self, venue, night, guest, *, ref, rehearse, screenshot_path, before_submit):
+        import speakeasy
+        return speakeasy.add_liv_guest(venue, night, guest, ref=ref, rehearse=rehearse,
+                                       screenshot_path=screenshot_path, before_submit=before_submit)
 
 
 def _shot(page, path):
@@ -579,10 +593,11 @@ def _split_party(party, capacity, max_parts=8):
 class Worker:
     def __init__(self, api, ledger, tao=None, drais=None, *, mode="dry-run", evidence_dir=None,
                  now=None, sleep=time.sleep, email_wait_seconds=None, alerts=None,
-                 job_time_cap=None, hold_emails=None, urvenue=None):
+                 job_time_cap=None, hold_emails=None, urvenue=None, speakeasy=None):
         self.api, self.ledger, self.mode = api, ledger, mode
         self.tao, self.drais = tao or TaoBooker(), drais or DraisBooker()
         self.urvenue = urvenue or UrvenueBooker()
+        self.speakeasy = speakeasy or SpeakeasyBooker()
         self.evidence_dir = Path(evidence_dir or os.environ.get("AMY_WORKER_DIR", "/data/worker")) / "evidence"
         self.now, self.sleep = now or time.time, sleep
         self.email_wait = (int(os.environ.get("AMY_WORKER_EMAIL_WAIT_SECONDS", "900"))
@@ -1199,23 +1214,27 @@ class Worker:
         from config import rules
         from rules_engine import fallback_venues_for, venue_operates_that_night
         night_date = date.fromisoformat(night)
-        if rules.is_urvenue(venue):
-            # Known-dark night (e.g. XS on Sunday): skip the urvenue add and
+        if rules.is_speakeasy_liv(venue) or rules.is_urvenue(venue):
+            # Known-dark night (e.g. XS on Sunday): skip the list add and
             # fall through DEFAULT_ROUTING (OMNIA first, then TAO).
-            if venue in rules.URVENUE_NIGHTCLUBS and rules.venue_open_on(venue, night_date) is False:
+            # LIV Nightclub and XS are nightclubs (closed -> fallback).
+            # LIV Beach and Encore are dayclubs (closed -> hold).
+            nightclub = venue in rules.URVENUE_NIGHTCLUBS or venue in rules.SPEAKEASY_LIV_NIGHTCLUBS
+            book = self._book_speakeasy_liv if rules.is_speakeasy_liv(venue) else self._book_urvenue
+            if nightclub and rules.venue_open_on(venue, night_date) is False:
                 return self._fallback_nightclub(
                     ref, venue, night, night_date, request, rehearse, token, booked,
                     Stop("retry", f"{venue} {night}: does not operate that night; nothing submitted",
                          kind="unavailable"))
             try:
-                return self._book_urvenue(ref, venue, night, request, rehearse, token)
+                return book(ref, venue, night, request, rehearse, token)
             except Stop as raised:
                 kind = raised.extra.get("kind")
                 if kind == "unposted":
                     raise Stop("retry", raised.reason, kind="unposted")
                 if kind != "closed":
                     raise
-                if venue not in rules.URVENUE_NIGHTCLUBS:
+                if not nightclub:
                     # LIV Beach / Encore: hold (one hold email) and re-check hourly.
                     raise Stop("retry", raised.reason, kind="closed", venue=venue, night=night,
                                hold_kind="closed")
@@ -1723,6 +1742,73 @@ class Worker:
         self._checkpoint(ref, token, key, {"state": "booked", "record": record, "meta": meta})
         return {"record": record, "meta": meta}
 
+    def _book_speakeasy_liv(self, ref, venue, night, request, rehearse, token):
+        """LIV Nightclub / LIV Beach on Speakeasy Manager (FOOTFALL LLC).
+
+        Same stop kinds as urvenue: not posted retries, a closed nightclub
+        falls back, a closed dayclub holds, and SubmissionUncertain is never
+        resubmitted. liv_rules no-list still closes the night before any click.
+        """
+        import speakeasy
+        import tao_portal
+        key = night_key(ref, venue, night)
+        night_date = date.fromisoformat(night)
+        party = self._night_party(request, night)
+        guest = {**request, "female_count": party["female_count"], "male_count": party["male_count"]}
+        shot = self._shot_path(ref, venue, night, "rehearsal" if rehearse else "confirmation")
+        import liv_rules
+        if liv_rules.is_no_list(liv_rules.for_night(venue, night), party["female_count"], party["male_count"]):
+            raise Stop("retry", f"{venue} {night}: no guest list that night per Tom's night rules; nothing submitted",
+                       kind="closed")
+        if not speakeasy.has_credentials() and os.environ.get("SPEAKEASY_ALLOW_SESSION_ONLY", "").lower() != "true":
+            raise Stop("retry", f"{venue} {night}: Speakeasy login not configured "
+                       "(SPEAKEASY_EMAIL/SPEAKEASY_PASSWORD missing in the worker env); nothing submitted",
+                       kind="login")
+
+        def before_submit():
+            if not rehearse:
+                self._checkpoint(ref, token, key, {"state": "submitting"})
+
+        try:
+            result = self.speakeasy.add(venue, night_date, guest, ref=ref, rehearse=rehearse,
+                                        screenshot_path=shot, before_submit=before_submit)
+        except tao_portal.ListingUnreadable as exc:
+            self._flag_page_load_exemption(ref, token, guest, venue, night, exc)
+            raise Stop("retry", f"{venue} {night}: Speakeasy page could not be read ({exc}); "
+                       "nothing submitted, will retry", kind="form_error")
+        except speakeasy.NotPosted:
+            raise Stop("retry", f"{venue} {night}: guest list not posted on Speakeasy yet; nothing submitted",
+                       kind="unposted")
+        except speakeasy.NotOpen as exc:
+            raise Stop("retry", f"{venue} {night}: Speakeasy list is {exc.status} ({exc.event}); nothing submitted",
+                       kind="closed")
+        except speakeasy.LoginUnavailable as exc:
+            raise Stop("retry", f"{venue} {night}: {exc}; nothing submitted", kind="login")
+        except speakeasy.SpeakeasyError as exc:
+            if "would not load" in str(exc).lower() or "wouldn't load" in str(exc).lower():
+                self._flag_page_load_exemption(ref, token, guest, venue, night, exc)
+                raise Stop("retry", f"{venue} {night}: Speakeasy page could not be read ({exc}); "
+                           "nothing submitted, will retry", kind="form_error")
+            raise Stop("manual", f"{venue} {night}: Speakeasy: {exc}; nothing submitted")
+        except speakeasy.SubmissionUncertain as exc:
+            raise Stop("uncertain", f"{venue} {night}: {exc}; check the Speakeasy list, do not resubmit")
+        if rehearse:
+            if not result.get("rehearsal"):
+                raise Stop("manual", f"{venue} {night}: Speakeasy rehearsal stopped")
+            return {"venue": venue, "date": night, "rehearsal": True, "form_filled": True, "system": "speakeasy",
+                    "event": result.get("event"), "screenshot": result.get("screenshot"),
+                    "page_url": result.get("page_url"), "org": result.get("org")}
+        if not result.get("verified") or not result.get("confirmation_id"):
+            raise Stop("uncertain", f"{venue} {night}: Speakeasy add not verified; check the list, do not resubmit")
+        record = {"verified": True, "venue": venue, "date": night, "order_id": result["confirmation_id"],
+                  "system": "speakeasy", "party": party}
+        meta = {"event": result.get("event"), "event_time": result.get("event_time"),
+                "speakeasy_row": result.get("row"), "org": result.get("org") or "FOOTFALL LLC",
+                "page_url": result.get("page_url"), "screenshot": result.get("screenshot"),
+                "screenshot_sha256": _sha256(result.get("screenshot"))}
+        self._checkpoint(ref, token, key, {"state": "booked", "record": record, "meta": meta})
+        return {"record": record, "meta": meta}
+
     def _book_drais(self, ref, venue, night, request, rehearse, token):
         """Email-only (Thomas, Nov 10 2026): never open Speakeasy, never write
         before_submit/submitting ledger state. Confirmation emails are sent by
@@ -2086,35 +2172,15 @@ def probe():
     return report
 
 
-def probe_speakeasy(listing_date=None):
-    """Log into the SpeakeasyGo manager and open one date's guest list.
-    Read-only: adds nothing, reports only whether the list page loaded."""
+def probe_speakeasy(listing_date=None, venue=None):
+    """Log into Speakeasy Manager and open one date. Read-only: adds nothing.
+
+    Pass a LIV venue ("LIV Nightclub", "LIV Beach", "LIV Dayclub") to switch
+    to FOOTFALL LLC and look up that night. Omitting the venue keeps the
+    legacy guest-details check for the date.
+    """
     import speakeasy
-    import tao_portal
-    from playwright.sync_api import sync_playwright
-    listing_date = listing_date or datetime.now(VEGAS).date().isoformat()
-    report = {"email_set": bool(speakeasy.EMAIL), "password_set": bool(speakeasy.PASSWORD), "date": listing_date}
-    if not (speakeasy.EMAIL and speakeasy.PASSWORD):
-        report["result"] = "missing SPEAKEASY_EMAIL/SPEAKEASY_PASSWORD"
-        return report
-    started = time.time()
-    with sync_playwright() as p:
-        closable, page = tao_portal._browser_page(p)
-        page.set_default_timeout(20000)
-        try:
-            speakeasy._login(page)
-            report["after_login_url"] = page.url.split("?")[0]
-            page.goto(DraisBooker.LIST_URL.format(d=listing_date), wait_until="domcontentloaded")
-            page.wait_for_timeout(8000)
-            body = page.locator("body").inner_text()
-            report["list_url"] = page.url.split("?")[0]
-            report["login_wall"] = "password" in body.lower() and "sign in" in body.lower()
-            report["add_new_button"] = bool(page.get_by_role("button", name="Add new").count())
-            report["page_chars"] = len(body)
-        finally:
-            closable.close()
-    report["seconds"] = round(time.time() - started)
-    return report
+    return speakeasy.probe(listing_date, venue)
 
 
 
@@ -2269,8 +2335,10 @@ def main(argv=None):
     parser.add_argument("--probe-urvenue", nargs="+", metavar="VENUE_OR_DATE",
                         help="read-only urvenue check: sign in, open VENUE's calendar and the DATE event "
                              "(never adds a guest)")
-    parser.add_argument("--probe-speakeasy", action="store_true",
-                        help="only log into SpeakeasyGo and open one guest list (read-only)")
+    parser.add_argument("--probe-speakeasy", nargs="*", default=None, metavar="DATE_OR_VENUE",
+                        help="read-only Speakeasy login. Optional YYYY-MM-DD and/or a LIV venue "
+                             "('LIV Nightclub' or 'LIV Beach'). LIV switches to FOOTFALL LLC and "
+                             "never adds a guest.")
     args = parser.parse_args(argv)
     import browser_host
     browser_host.start()  # no-op unless AMY_BROWSER_LAUNCH=plain
@@ -2282,12 +2350,15 @@ def main(argv=None):
         log.info("URVENUE PROBE %s", json.dumps(result, default=str))
         print(json.dumps(result, default=str))
         return result
-    if args.probe_speakeasy:
+    if args.probe_speakeasy is not None:
+        import speakeasy
+        night, venue = speakeasy.parse_probe_args(args.probe_speakeasy)
         try:
-            result = probe_speakeasy()
+            result = probe_speakeasy(night, venue)
         except Exception as exc:  # noqa: BLE001
             result = {"error": f"{type(exc).__name__}: {str(exc)[:500]}"}
         log.info("SPEAKEASY PROBE RESULT %s", json.dumps(result, default=str))
+        print(json.dumps(result, default=str))
         return result
     if args.probe:
         os.environ.setdefault("TAO_CHALLENGE_RETRIES", "15")
