@@ -724,7 +724,8 @@ WEBSITE_VENUES = {
     "Las Vegas": {"OMNIA", "Hakkasan", "Marquee", "TAO", "JEWEL", "AYU", "Drai's After Hours",
                   "Marquee Dayclub", "TAO Beach Dayclub", "OMNIA Dayclub", "Liquid Pool Lounge",
                   "Palm Tree Beach Club", "LAVO Party Brunch",
-                  # urvenue.me venues, booked by the worker (Thomas, Nov 21 2026)
+                  # Booked by the worker (Thomas, Nov 21 2026). LIV / LIV Beach moved to
+                  # Speakeasy Manager on Dec 11 2026; XS and Encore stay on urvenue.me.
                   "LIV", "LIV Beach", "XS", "Encore Beach Club", "Encore Beach Club At Night",
                   # no booking platform: PME/GuestlistGo door confirmation email +
                   # team@ "add to the <venue> list" email from the worker (Thomas, Nov 24 2026)

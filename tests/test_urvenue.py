@@ -23,6 +23,9 @@ def urvenue_env(monkeypatch, tmp_path):
     monkeypatch.setenv("AMY_WORKER_DIR", str(tmp_path / "wd"))
     monkeypatch.delenv("URVENUE_VENUE_IDS", raising=False)
     monkeypatch.setenv("LIV_NIGHT_RULES", str(tmp_path / "no-liv-rules.json"))  # never the real file
+    # LIV now books on Speakeasy. Creds let the worker reach the mirror booker.
+    monkeypatch.setenv("SPEAKEASY_EMAIL", "liv@example.invalid")
+    monkeypatch.setenv("SPEAKEASY_PASSWORD", "x")
 
 
 class FakeUrvenue:
@@ -50,8 +53,37 @@ class FakeUrvenue:
                 "list_item": "General List"}
 
 
+class SpeakeasyMirror:
+    """LIV nights the worker used to send through FakeUrvenue.
+
+    Delegates to that fake (so existing not-posted / closed outcomes still
+    fire) and translates urvenue exceptions into the Speakeasy ones the
+    worker now catches. XS and Encore never touch this object.
+    """
+
+    def __init__(self, uv):
+        self.uv = uv
+
+    def add(self, venue, night, guest, *, ref, rehearse, screenshot_path, before_submit):
+        import speakeasy
+        try:
+            return self.uv.add(venue, night, guest, ref=ref, rehearse=rehearse,
+                               screenshot_path=screenshot_path, before_submit=before_submit)
+        except urvenue.NotPosted as exc:
+            raise speakeasy.NotPosted(str(exc)) from exc
+        except urvenue.NotOpen as exc:
+            raise speakeasy.NotOpen(exc.status, exc.event) from exc
+        except urvenue.SubmissionUncertain as exc:
+            raise speakeasy.SubmissionUncertain(str(exc)) from exc
+        except urvenue.LoginUnavailable as exc:
+            raise speakeasy.LoginUnavailable(str(exc)) from exc
+        except urvenue.UrvenueError as exc:
+            raise speakeasy.SpeakeasyError(str(exc)) from exc
+
+
 def mk(tmp_path, uv=None, tao=None):
-    s, api, worker = make(tmp_path, tao=tao or FakeTao(), urvenue=uv or FakeUrvenue())
+    uv = uv or FakeUrvenue()
+    s, api, worker = make(tmp_path, tao=tao or FakeTao(), urvenue=uv, speakeasy=SpeakeasyMirror(uv))
     return s, api, worker
 
 
@@ -70,7 +102,11 @@ def test_books_on_urvenue_and_confirms_once(tmp_path, venue, canon):
     row = s.get("u")
     assert row["state"] == "done"
     rec = row["metadata"]["evidence"]["bookings"][0]
-    assert rec["system"] == "urvenue" and rec["venue"] == canon and rec["order_id"].startswith("UV-")
+    from config import rules
+    if rules.is_speakeasy_liv(canon):
+        assert rec["system"] == "speakeasy" and rec["venue"] == canon
+    else:
+        assert rec["system"] == "urvenue" and rec["venue"] == canon and rec["order_id"].startswith("UV-")
     assert [p["to"] for p in api.sent] == ["guest@example.invalid", TEAM]
     guest, team = api.sent
     assert "bcc" not in guest
@@ -109,7 +145,13 @@ def test_books_on_urvenue_and_confirms_once(tmp_path, venue, canon):
         assert "border:3px solid #D4AF37" in guest["html"] and "font-size:22px" in guest["html"]
         assert guest["text"].index("Save or Screenshot This EMAIL to get in") < guest["text"].index(
             "You're on the Playmaker Entertainment guest list")
-    assert "urvenue" in team["text"] and "General List" in team["text"] and "Amy Ref: u" in team["text"]
+    from config import rules
+    if rules.is_speakeasy_liv(canon):
+        assert "Speakeasy Manager" in team["text"] and "FOOTFALL LLC" in team["text"]
+        assert "urvenue" not in team["text"].lower()
+    else:
+        assert "urvenue" in team["text"] and "General List" in team["text"]
+    assert "Amy Ref: u" in team["text"]
     for p in api.sent:
         body = (p["text"] + p["html"] + p["subject"]).lower()
         assert "jarvis" not in body and "7025550100" not in body and "702" not in p["text"]
@@ -227,7 +269,7 @@ def test_missing_password_is_a_quiet_retry(tmp_path, monkeypatch):
     monkeypatch.delenv("URVENUE_PASSWORD", raising=False)
     uv = FakeUrvenue()
     s, api, worker = mk(tmp_path, uv)
-    s.enqueue("p", raw(venues=["LIV"]), NOW)
+    s.enqueue("p", raw(venues=["XS"]), NOW)
     result = worker.run_once()
     assert result["status"] == "retry" and "URVENUE_PASSWORD" in result["reason"]
     assert uv.adds == [] and api.sent == []  # never a booked email, nothing submitted
