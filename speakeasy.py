@@ -656,49 +656,104 @@ def _name_is(name, text):
     return str(name).strip().lower() == (text or "").strip().lower()
 
 
+def _first_visible(locator):
+    """First visible match, or None. A locator with no matches is not an error."""
+    try:
+        count = locator.count()
+    except Exception:  # noqa: BLE001
+        return None
+    for i in range(count):
+        item = locator.nth(i)
+        if _is_visible(item):
+            return item
+    return None
+
+
+def _org_switcher(page):
+    """The sidebar org dropdown.
+
+    Live manager.spkeasy.com (Dec 11 2026) renders it as
+    <button role="combobox"> whose text is "Drais After Hours" or
+    "FOOTFALL LLC". Opening it also mounts an <input role="combobox">
+    search box, so a generic role=combobox match would hit the input.
+    Only button[role=combobox] is the switcher. A plain role=button is
+    the fallback for older markup.
+    """
+    switcher = _first_visible(page.locator("button[role='combobox']"))
+    if switcher is not None:
+        return switcher
+    hook = _first_visible(page.locator("[data-testid='org-switcher']"))
+    if hook is not None:
+        return hook
+    for org in (liv_org(), FOOTFALL_ORG, DEFAULT_ORG):
+        button = _first_visible(page.get_by_role("button", name=re.compile(re.escape(org), re.I)))
+        if button is not None:
+            return button
+    return _first_visible(page.get_by_role(
+        "button", name=re.compile(r"Venues|Organisations|Organizations|Drais|FOOTFALL", re.I)))
+
+
 def _visible_switcher_name(page):
     """The org currently shown on the sidebar dropdown, or ''."""
-    hook = page.locator("[data-testid='org-switcher']")
-    if hook.count():
-        try:
-            return (hook.first.inner_text() or "").strip()
-        except Exception:  # noqa: BLE001
-            return ""
-    for org in (liv_org(), FOOTFALL_ORG, DEFAULT_ORG):
-        button = page.get_by_role("button", name=re.compile(re.escape(org), re.I))
-        if button.count() and _is_visible(button.first):
-            return org
-    return ""
+    switcher = _org_switcher(page)
+    if switcher is None:
+        return ""
+    try:
+        return re.sub(r"\s+", " ", (switcher.inner_text() or "")).strip()
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def ensure_footfall(page, org=None):
     """Select FOOTFALL LLC in the sidebar. No click when it is already selected.
-    Switching persists for the session; the next call sees it and returns."""
+    Switching persists for the session; the next call sees it and returns.
+
+    The option's accessible name is not exactly "FOOTFALL LLC": the live
+    popup row reads "FO / FOOTFALL LLC / Subpromoter".
+    """
     org = org or liv_org()
     current = _visible_switcher_name(page)
     if org_selected(current, org):
         return current
-    opener = page.get_by_role("button", name=re.compile(re.escape(current), re.I)) if current else None
-    if opener is None or opener.count() == 0:
-        opener = page.get_by_role(
-            "button", name=re.compile(r"Venues|Organisations|Organizations|Drais|FOOTFALL", re.I))
-    if opener.count() == 0:
+    opener = _org_switcher(page)
+    if opener is None:
         raise SpeakeasyError("sidebar org switcher not found")
-    opener.first.click()
+    opener.click()
     page.wait_for_timeout(300)
-    option = page.get_by_role("option", name=re.compile(rf"^{re.escape(org)}$", re.I))
-    if option.count() == 0:
-        option = page.get_by_role("menuitem", name=re.compile(rf"^{re.escape(org)}$", re.I))
-    if option.count() == 0:
-        option = page.get_by_text(org, exact=True)
-    if option.count() == 0:
+    # Unanchored: "FO\\nFOOTFALL LLC\\nSubpromoter" must match. An exact
+    # ^FOOTFALL LLC$ name does not.
+    name = re.compile(re.escape(org), re.I)
+    option = _first_visible(page.get_by_role("option", name=name))
+    if option is None:
+        option = _first_visible(page.get_by_role("menuitem", name=name))
+    if option is None:
+        option = _first_visible(page.get_by_text(name))
+    if option is None:
         raise SpeakeasyError(f"{org} is not in the sidebar switcher (Promoter groups)")
-    option.first.click()
+    option.click()
     page.wait_for_timeout(800)
     current = _visible_switcher_name(page)
     if not org_selected(current, org):
+        page.wait_for_timeout(700)
+        current = _visible_switcher_name(page)
+    if not org_selected(current, org):
         raise SpeakeasyError(f"sidebar shows {current!r} after selecting {org}")
     return current
+
+
+def _named_control(page, pattern):
+    """First visible button or link whose accessible name matches `pattern`.
+
+    Radix/shadcn buttons keep role=button (Add new, Guest list, Cancel, Save).
+    The org switcher is the exception and is not looked up here.
+    """
+    if isinstance(pattern, str):
+        pattern = re.compile(pattern, re.I)
+    for role in ("button", "link"):
+        found = _first_visible(page.get_by_role(role, name=pattern))
+        if found is not None:
+            return found
+    return _first_visible(page.get_by_text(pattern))
 
 
 def _counter_root(modal, label):
@@ -749,16 +804,21 @@ def _read_counter(root, label):
 
 def _press_counter(root, action):
     plus = action == "+"
-    pattern = re.compile(r"^[+＋]$") if plus else re.compile(r"^[–−\-]$")
-    button = root.get_by_role("button", name=pattern)
-    if button.count() == 0:
-        buttons = root.get_by_role("button")
-        if buttons.count() == 0:
-            raise SpeakeasyError("party counter button not found")
-        target = buttons.nth(buttons.count() - 1) if plus else buttons.nth(0)
-        target.click()
-        return
-    button.first.click()
+    patterns = (
+        (re.compile(r"^[+＋]$"), re.compile(r"increase|plus", re.I))
+        if plus else
+        (re.compile(r"^[–−\-]$"), re.compile(r"decrease|minus", re.I))
+    )
+    for pattern in patterns:
+        button = _first_visible(root.get_by_role("button", name=pattern))
+        if button is not None:
+            button.click()
+            return
+    buttons = root.get_by_role("button")
+    if buttons.count() == 0:
+        raise SpeakeasyError("party counter button not found")
+    target = buttons.nth(buttons.count() - 1) if plus else buttons.nth(0)
+    target.click()
 
 
 class _StepCounter:
@@ -854,19 +914,17 @@ def open_guest_list(page, event, night):
         url = ORIGIN + url
     page.goto(url, wait_until="domcontentloaded")
     _wait(page)
-    button = page.get_by_role("button", name=re.compile(r"Guest list", re.I))
-    if button.count() == 0:
-        button = page.get_by_role("link", name=re.compile(r"Guest list", re.I))
-    if button.count() == 0:
+    button = _named_control(page, re.compile(r"Guest list", re.I))
+    if button is None:
         raise SpeakeasyError("Guest list button not found on the event page")
-    button.first.click()
+    button.click()
     _wait(page)
     return page.url
 
 
 def _require_guest_list(page, event):
-    button = page.get_by_role("button", name=re.compile(r"^\s*Add new\s*$", re.I))
-    if button.count() and _is_visible(button.first):
+    button = _named_control(page, re.compile(r"Add new", re.I))
+    if button is not None:
         return
     try:
         text = (page.locator("body").inner_text() or "").lower()
@@ -879,9 +937,9 @@ def _require_guest_list(page, event):
 
 def _cancel(modal):
     try:
-        button = modal.get_by_role("button", name=re.compile(r"^\s*Cancel\s*$", re.I))
-        if button.count():
-            button.first.click()
+        button = _named_control(modal, re.compile(r"^\s*Cancel\s*$", re.I))
+        if button is not None:
+            button.click()
             return
     except Exception:  # noqa: BLE001
         pass
@@ -952,7 +1010,10 @@ def _add_liv_on_page(page, venue, night, guest, *, ref, rehearse=False,
     saved = False
     modal = None
     try:
-        page.get_by_role("button", name=re.compile(r"^\s*Add new\s*$", re.I)).first.click()
+        add_new = _named_control(page, re.compile(r"Add new", re.I))
+        if add_new is None:
+            raise SpeakeasyError("guest list page did not load (Add new missing)")
+        add_new.click()
         modal = page.get_by_role("dialog")
         modal.wait_for(timeout=15000)
         fill_guest_modal(modal, first, last, male, female, internal_note(guest, ref), night)
@@ -964,7 +1025,10 @@ def _add_liv_on_page(page, venue, night, guest, *, ref, rehearse=False,
                     "org": org, "via": "speakeasy"}
         if before_submit:
             before_submit()
-        modal.get_by_role("button", name=re.compile(r"^\s*Save Guest List\s*$", re.I)).first.click()
+        save = _named_control(modal, re.compile(r"Save Guest List", re.I))
+        if save is None:
+            raise SpeakeasyError("Save Guest List button not found")
+        save.click()
         saved = True
         _wait(page, 2000)
         after = _read_body(page)
@@ -1086,8 +1150,8 @@ def probe(night=None, venue=None):
                     open_guest_list(page, event, night)
                     body = _read_body(page)
                     report["list_url"] = page.url
-                    report["add_new_button"] = page.get_by_role(
-                        "button", name=re.compile(r"^\s*Add new\s*$", re.I)).count() > 0
+                    report["add_new_button"] = _named_control(
+                        page, re.compile(r"Add new", re.I)) is not None
                     report["page_chars"] = len(body)
                     report["saved"] = False
                 except NotPosted:
@@ -1100,7 +1164,7 @@ def probe(night=None, venue=None):
                 body = page.locator("body").inner_text()
                 report["list_url"] = page.url
                 report["login_wall"] = "password" in body.lower() and "sign in" in body.lower()
-                report["add_new_button"] = page.get_by_role("button", name="Add new").count() > 0
+                report["add_new_button"] = _named_control(page, re.compile(r"Add new", re.I)) is not None
                 report["page_chars"] = len(body)
                 report["org"] = _visible_switcher_name(page)
         finally:

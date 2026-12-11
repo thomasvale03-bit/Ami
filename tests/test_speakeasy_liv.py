@@ -5,6 +5,7 @@ Nothing is submitted before Save Guest List. A save we cannot confirm raises
 SubmissionUncertain and is not retried.
 """
 import json
+import re
 from datetime import date
 
 import pytest
@@ -112,20 +113,41 @@ def _matches(name, text):
     return str(name).strip().lower() == (text or "").strip().lower()
 
 
+# Live popup row: initials, the org, and the Subpromoter label. Not an exact name.
+LIVE_FOOTFALL_OPTION = "FO\nFOOTFALL LLC\nSubpromoter"
+
+
+def _is_button_combobox(sel):
+    text = str(sel or "").lower().replace('"', "'")
+    return "button" in text and "combobox" in text and "input" not in text
+
+
 class _SwitcherLoc:
     def __init__(self, page, role, name=None):
         self.page, self.role, self.name = page, role, name
 
     def count(self):
         if self.role == "locator":
+            sel = str(self.name or "")
+            if _is_button_combobox(sel):
+                return 1 if self.page.combobox else 0
+            if "input" in sel.lower() and "combobox" in sel.lower():
+                # The open popup's search box. Never the sidebar switcher.
+                return 1 if self.page.menu_open else 0
             return 0
         if self.role == "button":
-            if self.page.menu_open:
+            # Live switcher is role=combobox, so a plain button search misses it.
+            if self.page.combobox or self.page.menu_open:
                 return 0
             return 1 if _matches(self.name, self.page.org) else 0
-        if self.page.menu_open and self.role in ("option", "menuitem", "text"):
-            return 1 if _matches(self.name, speakeasy.FOOTFALL_ORG) else 0
+        if self.page.menu_open and self.role == "option":
+            return 1 if _matches(self.name, LIVE_FOOTFALL_OPTION) else 0
+        if self.page.menu_open and self.role in ("menuitem", "text"):
+            return 1 if _matches(self.name, LIVE_FOOTFALL_OPTION) else 0
         return 0
+
+    def nth(self, index):
+        return self
 
     @property
     def first(self):
@@ -134,22 +156,32 @@ class _SwitcherLoc:
     def is_visible(self):
         return self.count() > 0
 
+    def inner_text(self):
+        return self.page.org
+
     def click(self):
-        self.page.clicks.append(self.role)
-        if self.role == "button" and not self.page.menu_open:
+        label = str(self.name) if self.role == "locator" else self.role
+        self.page.clicks.append(label)
+        if self.role == "locator" and _is_button_combobox(self.name) and not self.page.menu_open:
             self.page.menu_open = True
             return
-        if self.page.menu_open:
+        if self.role == "button" and not self.page.combobox and not self.page.menu_open:
+            self.page.menu_open = True
+            return
+        if self.page.menu_open and self.role in ("option", "menuitem", "text"):
             self.page.menu_open = False
             if self.page.stick:
                 self.page.org = speakeasy.FOOTFALL_ORG
 
 
 class SwitcherPage:
-    """Sidebar dropdown: closed shows the current org; open lists FOOTFALL LLC."""
+    """Live sidebar: <button role="combobox"> plus role=option rows.
 
-    def __init__(self, org="Drais After Hours", stick=True):
-        self.org, self.stick = org, stick
+    While the popup is open an <input role="combobox"> search box also exists.
+    """
+
+    def __init__(self, org="Drais After Hours", stick=True, combobox=True):
+        self.org, self.stick, self.combobox = org, stick, combobox
         self.menu_open = False
         self.clicks = []
 
@@ -184,6 +216,9 @@ class _FlowLoc:
         if self.role == "button" and ("Save Guest List" in label or "Cancel" in label):
             return 1
         return 0
+
+    def nth(self, index):
+        return self
 
     @property
     def first(self):
@@ -356,20 +391,38 @@ def test_party_size_sets_men_and_women_and_checks_total():
         speakeasy.apply_party({"Men": _Counter(), "Women": _Counter(), "Total": Stuck()}, 1, 1)
 
 
-def test_footfall_switch_skips_when_already_selected_and_clicks_otherwise():
+def test_footfall_switch_uses_button_combobox_not_a_plain_button():
+    """Live DOM: <button role="combobox">, option text 'FO / FOOTFALL LLC / Subpromoter'."""
     already = SwitcherPage(org=speakeasy.FOOTFALL_ORG)
     assert speakeasy.ensure_footfall(already) == speakeasy.FOOTFALL_ORG
     assert already.clicks == []
+    # A plain role=button search does not see the live switcher.
+    assert already.get_by_role("button", name=re.compile("FOOTFALL LLC")).count() == 0
+    assert already.locator("button[role='combobox']").inner_text() == "FOOTFALL LLC"
+
     page = SwitcherPage(org="Drais After Hours")
+    assert page.locator("button[role='combobox']").inner_text() == "Drais After Hours"
     assert speakeasy.ensure_footfall(page) == speakeasy.FOOTFALL_ORG
-    assert page.clicks == ["button", "option"]
+    assert page.clicks == ["button[role='combobox']", "option"]
     assert page.org == speakeasy.FOOTFALL_ORG
+    assert not any("input" in click.lower() for click in page.clicks)
+    # The popup's search box is an input combobox and is not the switcher.
+    assert page.locator("input[role='combobox']").count() == 0
     # Persists: a second pass does not click again.
     assert speakeasy.ensure_footfall(page) == speakeasy.FOOTFALL_ORG
-    assert page.clicks == ["button", "option"]
+    assert page.clicks == ["button[role='combobox']", "option"]
+
     stuck = SwitcherPage(org="Drais After Hours", stick=False)
     with pytest.raises(speakeasy.SpeakeasyError, match="sidebar shows"):
         speakeasy.ensure_footfall(stuck)
+    assert stuck.org == "Drais After Hours"
+
+
+def test_footfall_switch_falls_back_to_a_labelled_button_without_combobox():
+    page = SwitcherPage(org="Drais After Hours", combobox=False)
+    assert page.locator("button[role='combobox']").count() == 0
+    assert speakeasy.ensure_footfall(page) == speakeasy.FOOTFALL_ORG
+    assert page.clicks == ["button", "option"]
 
 
 def test_dialog_date_must_match_before_anything_is_saved():
