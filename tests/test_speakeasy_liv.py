@@ -122,6 +122,37 @@ def _is_button_combobox(sel):
     return "button" in text and "combobox" in text and "input" not in text
 
 
+class _ComboItem:
+    """One button[role=combobox]. The mobile twin is visible to Playwright and off-screen."""
+
+    def __init__(self, page, index):
+        self.page, self.index = page, index
+
+    def _spec(self):
+        return self.page.combos[self.index]
+
+    def bounding_box(self):
+        spec = self._spec()
+        return {"x": spec["x"], "y": 8, "width": spec["width"], "height": 36}
+
+    def evaluate(self, script):
+        return bool(self._spec().get("mobile"))
+
+    def is_visible(self):
+        return True
+
+    def inner_text(self):
+        return self.page.org
+
+    def click(self):
+        self.page.clicks.append(f"combobox-{self.index}")
+        spec = self._spec()
+        if spec.get("mobile") or spec["x"] < 0:
+            self.page.clicked_offscreen = True
+            return
+        self.page.menu_open = True
+
+
 class _SwitcherLoc:
     def __init__(self, page, role, name=None):
         self.page, self.role, self.name = page, role, name
@@ -130,7 +161,7 @@ class _SwitcherLoc:
         if self.role == "locator":
             sel = str(self.name or "")
             if _is_button_combobox(sel):
-                return 1 if self.page.combobox else 0
+                return len(self.page.combos) if self.page.combobox else 0
             if "input" in sel.lower() and "combobox" in sel.lower():
                 # The open popup's search box. Never the sidebar switcher.
                 return 1 if self.page.menu_open else 0
@@ -147,17 +178,24 @@ class _SwitcherLoc:
         return 0
 
     def nth(self, index):
+        if self.role == "locator" and _is_button_combobox(self.name):
+            return _ComboItem(self.page, index)
         return self
 
     @property
     def first(self):
-        return self
+        return self.nth(0)
 
     def is_visible(self):
         return self.count() > 0
 
     def inner_text(self):
         return self.page.org
+
+    def wait_for(self, state="visible", timeout=None):
+        self.page.option_wait = timeout
+        if self.count() <= 0:
+            raise TimeoutError("option not visible")
 
     def click(self):
         label = str(self.name) if self.role == "locator" else self.role
@@ -175,15 +213,18 @@ class _SwitcherLoc:
 
 
 class SwitcherPage:
-    """Live sidebar: <button role="combobox"> plus role=option rows.
+    """Live sidebar: on-screen <button role="combobox"> plus an off-screen mobile twin.
 
     While the popup is open an <input role="combobox"> search box also exists.
     """
 
-    def __init__(self, org="Drais After Hours", stick=True, combobox=True):
+    def __init__(self, org="Drais After Hours", stick=True, combobox=True, combos=None):
         self.org, self.stick, self.combobox = org, stick, combobox
+        self.combos = combos if combos is not None else [{"x": 16, "width": 220, "mobile": False}]
         self.menu_open = False
         self.clicks = []
+        self.option_wait = None
+        self.clicked_offscreen = False
 
     def locator(self, sel):
         return _SwitcherLoc(self, "locator", sel)
@@ -361,6 +402,202 @@ def test_parse_and_choose_day_versus_night():
     past = {**card, "tab": "past", "status": "closed"}
     with pytest.raises(speakeasy.NotOpen):
         speakeasy.choose_event([past], "LIV Nightclub", when)
+    # Live Event Manager row: no EVE- code, slash-separated, Upcoming is open.
+    live = ("Knolldoll / Upcoming / Sun, Dec 13, 2026 / 10:30 PM PST / LIV Las Vegas")
+    row = speakeasy.parse_event_row(live)
+    assert row["code"] == "" and row["name"] == "Knolldoll"
+    assert row["date"] == "2026-12-13" and row["status"] == "upcoming" and row["night"] is True
+    assert row["venue"] == "LIV Las Vegas" and row["start"] == "10:30 PM"
+    plain = speakeasy.parse_event_row("Pool Party / Upcoming / Dec 13, 2026 / 11:00 AM PST / LIV Las Vegas")
+    assert plain["date"] == "2026-12-13" and plain["night"] is False
+    assert speakeasy.choose_event([row, plain], "LIV Nightclub", when)["name"] == "Knolldoll"
+
+
+class _GridButtons:
+    def __init__(self, page, data):
+        self.page, self.data = page, data
+
+    def count(self):
+        return 2
+
+    def nth(self, index):
+        return _GridButton(self.page, self.data, index)
+
+
+class _GridButton:
+    def __init__(self, page, data, index):
+        self.page, self.data, self.index = page, data, index
+
+    def click(self):
+        if self.index != 0:
+            self.page.menu_clicks += 1
+            return
+        self.page.row_clicks.append(self.data["name"])
+        self.page.url = f"https://manager.spkeasy.com/event-detail/{self.data['code']}?isMode=View"
+        self.page.on_detail = True
+
+
+class _GridRow:
+    def __init__(self, page, data):
+        self.page, self.data = page, data
+
+    def inner_text(self):
+        return self.data["text"]
+
+    def locator(self, sel):
+        if "button" in sel:
+            return _GridButtons(self.page, self.data)
+        return _Miss()
+
+    def scroll_into_view_if_needed(self):
+        self.page.scrolls += 1
+
+
+class _GridRows:
+    def __init__(self, page):
+        self.page = page
+
+    def count(self):
+        return len(self.page.visible)
+
+    def nth(self, index):
+        return _GridRow(self.page, self.page.visible[index])
+
+
+class _Miss:
+    def count(self):
+        return 0
+
+    def nth(self, index):
+        return self
+
+    @property
+    def first(self):
+        return self
+
+    def is_visible(self):
+        return False
+
+    def inner_text(self):
+        return ""
+
+
+class _NextButton:
+    def __init__(self, page):
+        self.page = page
+
+    def count(self):
+        return 0 if self.page.shown >= len(self.page.batches) else 1
+
+    def nth(self, index):
+        return self
+
+    @property
+    def first(self):
+        return self
+
+    def is_visible(self):
+        return self.count() > 0
+
+    def is_disabled(self):
+        return self.count() == 0
+
+    def click(self):
+        self.page.next_clicks += 1
+        self.page.shown += 1
+        self.page.visible.extend(self.page.batches[self.page.shown - 1])
+
+
+class _GuestListButton:
+    def __init__(self, page):
+        self.page = page
+
+    def count(self):
+        return 1 if self.page.on_detail else 0
+
+    def nth(self, index):
+        return self
+
+    @property
+    def first(self):
+        return self
+
+    def is_visible(self):
+        return self.count() > 0
+
+    def click(self):
+        self.page.url = ("https://manager.spkeasy.com/guest-details?date=2026-12-13"
+                         "&eventId=5768a63a-4472-428e-942c-2e500cdb148b")
+
+
+class GridPage:
+    """Event Manager rows are div.grid > button, with no EVE- code in the text."""
+
+    def __init__(self, batches):
+        self.batches = batches
+        self.shown = 1
+        self.visible = list(batches[0])
+        self.url = "https://manager.spkeasy.com/event-manager?tab=active"
+        self.on_detail = False
+        self.row_clicks = []
+        self.menu_clicks = 0
+        self.next_clicks = 0
+        self.scrolls = 0
+
+    def locator(self, sel):
+        if "div.grid" in sel:
+            return _GridRows(self)
+        return _Miss()
+
+    def get_by_role(self, role, name=None):
+        label = name.pattern if hasattr(name, "pattern") else str(name or "")
+        if role == "button" and "Next" in label:
+            return _NextButton(self)
+        if role == "button" and "Guest list" in label:
+            return _GuestListButton(self)
+        return _Miss()
+
+    def get_by_placeholder(self, pattern):
+        return _Miss()
+
+    def get_by_text(self, pattern):
+        return _Miss()
+
+    def wait_for_timeout(self, ms):
+        pass
+
+    def goto(self, url, wait_until=None):
+        self.url = url
+
+
+KNOLL_ROW = "Knolldoll / Upcoming / Sun, Dec 13, 2026 / 10:30 PM PST / LIV Las Vegas"
+EARLY_ROW = "Other Night / Upcoming / Sun, Dec 6, 2026 / 10:30 PM PST / LIV Las Vegas"
+
+
+def test_grid_row_without_eve_code_opens_event_detail_then_guest_list():
+    assert "EVE-" not in KNOLL_ROW
+    page = GridPage([[{"text": KNOLL_ROW, "code": "EVE-48QCDT", "name": "Knolldoll"}]])
+    cards = speakeasy.collect_cards(page, "2026-12-13")
+    assert len(cards) == 1
+    assert cards[0]["name"] == "Knolldoll" and cards[0]["code"] == ""
+    assert cards[0]["date"] == "2026-12-13" and cards[0]["status"] == "upcoming"
+    url = speakeasy.open_guest_list(page, cards[0], date(2026, 12, 13))
+    assert page.row_clicks == ["Knolldoll"] and page.menu_clicks == 0
+    assert cards[0]["code"] == "EVE-48QCDT"
+    assert "event-detail/EVE-48QCDT" in cards[0]["url"]
+    assert url.endswith("eventId=5768a63a-4472-428e-942c-2e500cdb148b")
+    assert cards[0]["event_id"] == "5768a63a-4472-428e-942c-2e500cdb148b"
+
+
+def test_event_list_pages_forward_to_a_later_date():
+    page = GridPage([
+        [{"text": EARLY_ROW, "code": "EVE-EARLY1", "name": "Other Night"}],
+        [{"text": KNOLL_ROW, "code": "EVE-48QCDT", "name": "Knolldoll"}],
+    ])
+    cards = speakeasy.collect_cards(page, "2026-12-13")
+    assert page.next_clicks == 1
+    assert any(card["name"] == "Knolldoll" and card["date"] == "2026-12-13" for card in cards)
+    assert all(not card["code"] for card in cards)
 
 
 def test_party_size_sets_men_and_women_and_checks_total():
@@ -403,19 +640,41 @@ def test_footfall_switch_uses_button_combobox_not_a_plain_button():
     page = SwitcherPage(org="Drais After Hours")
     assert page.locator("button[role='combobox']").inner_text() == "Drais After Hours"
     assert speakeasy.ensure_footfall(page) == speakeasy.FOOTFALL_ORG
-    assert page.clicks == ["button[role='combobox']", "option"]
+    assert page.clicks == ["combobox-0", "option"]
+    assert page.option_wait == 5000
     assert page.org == speakeasy.FOOTFALL_ORG
     assert not any("input" in click.lower() for click in page.clicks)
     # The popup's search box is an input combobox and is not the switcher.
     assert page.locator("input[role='combobox']").count() == 0
     # Persists: a second pass does not click again.
     assert speakeasy.ensure_footfall(page) == speakeasy.FOOTFALL_ORG
-    assert page.clicks == ["button[role='combobox']", "option"]
+    assert page.clicks == ["combobox-0", "option"]
 
     stuck = SwitcherPage(org="Drais After Hours", stick=False)
     with pytest.raises(speakeasy.SpeakeasyError, match="sidebar shows"):
         speakeasy.ensure_footfall(stuck)
     assert stuck.org == "Drais After Hours"
+
+
+def test_switcher_skips_offscreen_mobile_combobox():
+    assert speakeasy.switcher_usable({"x": 16, "width": 220}, False) is True
+    assert speakeasy.switcher_usable({"x": -208, "width": 180}, False) is False
+    assert speakeasy.switcher_usable({"x": 16, "width": 180}, True) is False
+    assert speakeasy.switcher_usable({"x": 16, "width": 0}, False) is False
+    assert speakeasy.switcher_usable(None, False) is False
+    # Playwright reports the mobile copy as visible. It sits at x=-208 inside mobileSidebar.
+    page = SwitcherPage(org="Drais After Hours", combos=[
+        {"x": -208, "width": 180, "mobile": True},
+        {"x": 24, "width": 220, "mobile": False},
+    ])
+    mobile = page.locator("button[role='combobox']").nth(0)
+    desktop = page.locator("button[role='combobox']").nth(1)
+    assert mobile.is_visible() and mobile.bounding_box()["x"] < 0
+    assert desktop.bounding_box()["x"] >= 0
+    assert speakeasy.ensure_footfall(page) == speakeasy.FOOTFALL_ORG
+    assert page.clicks == ["combobox-1", "option"]
+    assert page.clicked_offscreen is False
+    assert page.option_wait == 5000
 
 
 def test_footfall_switch_falls_back_to_a_labelled_button_without_combobox():

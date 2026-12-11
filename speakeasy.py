@@ -455,46 +455,68 @@ def parse_modal_date(text):
         return None
 
 
-def parse_event_card(text, href=""):
-    """One event-manager card. None when it has no event code."""
-    blob = f"{href or ''} {text or ''}"
-    code_m = re.search(r"EVE-[A-Z0-9]+", blob, re.I)
-    if not code_m:
+# Event Manager rows are "Name / Upcoming / Sun, Dec 13, 2026 / 10:30 PM PST / LIV Las Vegas"
+# with no EVE- code. The code appears only in the event-detail URL after the row is opened.
+_ROW_SPLIT = re.compile(r"\s*(?:\n+|[/|])\s*")
+_ROW_DATE = re.compile(
+    r"(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,?\s+)?([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{4})",
+    re.I)
+_ROW_SKIP = re.compile(
+    r"^(?:upcoming|active|closed|open|view|cancelled|canceled|ended|past|guest list|…|\.{2,})$",
+    re.I)
+GRID_ROW_SELECTOR = "div.grid:has(> button)"
+EVENT_LINK_SELECTOR = "a[href*='event-detail']"
+
+
+def _parse_row_date(text):
+    dated = _ROW_DATE.search(text or "")
+    if not dated:
+        iso = re.search(r"(20\d{2}-\d{2}-\d{2})", text or "")
+        return iso.group(1) if iso else None
+    month = _month_num(dated.group(1))
+    if not month:
         return None
-    code = code_m.group(0).upper()
-    date_iso = None
-    dated = re.search(
-        r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*,?\s+([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})",
-        text or "", re.I)
-    if dated:
-        month = _month_num(dated.group(1))
-        if month:
-            date_iso = f"{int(dated.group(3)):04d}-{month:02d}-{int(dated.group(2)):02d}"
-    if not date_iso:
-        iso = re.search(r"(20\d{2}-\d{2}-\d{2})", blob)
-        if iso:
-            date_iso = iso.group(1)
+    try:
+        return date(int(dated.group(3)), month, int(dated.group(2))).isoformat()
+    except ValueError:
+        return None
+
+
+def parse_event_row(text, href=""):
+    """One Event Manager row. An EVE- code is optional: the list text does not have one."""
+    text = text or ""
+    blob = f"{href or ''} {text}"
+    code_m = re.search(r"EVE-[A-Z0-9]+", blob, re.I)
+    code = code_m.group(0).upper() if code_m else ""
+    date_iso = _parse_row_date(text) or _parse_row_date(href or "")
+    if not date_iso and not code:
+        return None
     timed = re.search(
         r"(\d{1,2}:\d{2}\s*[AP]M)(?:\s*[–—-]\s*(\d{1,2}:\d{2}\s*[AP]M))?",
-        text or "", re.I)
+        text, re.I)
     start = _norm_ampm(timed.group(1)) if timed else ""
     end = _norm_ampm(timed.group(2)) if timed and timed.group(2) else ""
-    venue = "LIV Las Vegas" if re.search(r"LIV\s+Las\s+Vegas", text or "", re.I) else ""
-    status = "closed" if re.search(r"\b(closed|cancelled|canceled|ended)\b", text or "", re.I) else ""
+    venue = "LIV Las Vegas" if re.search(r"LIV\s+Las\s+Vegas", text, re.I) else ""
+    if re.search(r"\b(closed|cancelled|canceled|ended)\b", text, re.I):
+        status = "closed"
+    elif re.search(r"\bupcoming\b", text, re.I):
+        status = "upcoming"
+    else:
+        status = ""
     name = ""
-    for line in (text or "").splitlines():
-        line = line.strip()
-        if not line or line.upper() == code:
+    for part in _ROW_SPLIT.split(text):
+        part = part.strip()
+        if not part or _ROW_SKIP.match(part):
             continue
-        if re.search(r"\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)", line, re.I) and re.search(r"\d{4}", line):
+        if re.fullmatch(r"EVE-[A-Z0-9]+", part, re.I):
             continue
-        if re.search(r"\d{1,2}:\d{2}\s*[AP]M", line, re.I):
+        if re.search(r"\d{1,2}:\d{2}\s*[AP]M", part, re.I):
             continue
-        if re.search(r"LIV\s+Las\s+Vegas", line, re.I):
+        if re.search(r"LIV\s+Las\s+Vegas", part, re.I):
             continue
-        if re.fullmatch(r"(active|closed|open|view|guest list)", line, re.I):
+        if re.search(r"\d{4}", part) and re.search(r"[A-Za-z]{3}", part):
             continue
-        name = line
+        name = part
         break
     event_id = ""
     uuid = re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", blob, re.I)
@@ -508,16 +530,27 @@ def parse_event_card(text, href=""):
             "night": is_night_start(start)}
 
 
+def parse_event_card(text, href=""):
+    """One event-manager card or grid row. The list row has no EVE- code."""
+    return parse_event_row(text, href)
+
+
 def parse_manager_text(text):
-    """Event cards from a plain-text dump of the event manager (no anchors)."""
+    """Event cards from a plain-text dump. EVE- chunks, else one dated row."""
     cards = []
     for part in re.split(r"(?=EVE-[A-Z0-9]+)", text or "", flags=re.I):
         if "EVE-" not in part.upper():
             continue
-        card = parse_event_card(part, "")
-        if card and card.get("code"):
+        card = parse_event_row(part, "")
+        if card and (card.get("code") or card.get("date")):
             cards.append(card)
-    return cards
+    if cards:
+        return cards
+    if text and len(re.findall(r"20\d{2}", text)) == 1:
+        card = parse_event_row(text, "")
+        if card and card.get("date"):
+            return [card]
+    return []
 
 
 def _is_liv_card(event):
@@ -669,21 +702,66 @@ def _first_visible(locator):
     return None
 
 
+def switcher_usable(box, in_mobile_sidebar):
+    """True for the on-screen desktop org switcher.
+
+    The mobile copy sits in [class*="mobileSidebar"] at a negative x and
+    Playwright still reports is_visible(). A missing box, x < 0, or a
+    non-positive width is not a control we can open.
+    """
+    if in_mobile_sidebar:
+        return False
+    if not isinstance(box, dict):
+        return False
+    try:
+        x = float(box.get("x"))
+        width = float(box.get("width") or 0)
+    except (TypeError, ValueError):
+        return False
+    return x >= 0 and width > 0
+
+
+def _in_mobile_sidebar(item):
+    try:
+        return bool(item.evaluate("el => !!el.closest('[class*=\"mobileSidebar\"]')"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _switcher_on_screen(item):
+    """Desktop button[role=combobox] only. Skips the off-screen mobile twin."""
+    if _in_mobile_sidebar(item):
+        return False
+    try:
+        box = item.bounding_box()
+    except Exception:  # noqa: BLE001
+        box = None
+    return switcher_usable(box, False)
+
+
 def _org_switcher(page):
     """The sidebar org dropdown.
 
     Live manager.spkeasy.com (Dec 11 2026) renders it as
     <button role="combobox"> whose text is "Drais After Hours" or
-    "FOOTFALL LLC". Opening it also mounts an <input role="combobox">
-    search box, so a generic role=combobox match would hit the input.
-    Only button[role=combobox] is the switcher. A plain role=button is
-    the fallback for older markup.
+    "FOOTFALL LLC". There are two of them: the desktop one, and a mobile
+    one inside [class*="mobileSidebar"] drawn off-screen (x < 0) that
+    Playwright still calls visible. Opening the popup also mounts an
+    <input role="combobox"> search box, so a generic role=combobox match
+    would hit the input. Only the on-screen button[role=combobox] is the
+    switcher. A plain role=button is the fallback for older markup.
     """
-    switcher = _first_visible(page.locator("button[role='combobox']"))
-    if switcher is not None:
-        return switcher
+    buttons = page.locator("button[role='combobox']")
+    try:
+        count = buttons.count()
+    except Exception:  # noqa: BLE001
+        count = 0
+    for i in range(count):
+        item = buttons.nth(i)
+        if _switcher_on_screen(item):
+            return item
     hook = _first_visible(page.locator("[data-testid='org-switcher']"))
-    if hook is not None:
+    if hook is not None and _switcher_on_screen(hook):
         return hook
     for org in (liv_org(), FOOTFALL_ORG, DEFAULT_ORG):
         button = _first_visible(page.get_by_role("button", name=re.compile(re.escape(org), re.I)))
@@ -719,13 +797,13 @@ def ensure_footfall(page, org=None):
     if opener is None:
         raise SpeakeasyError("sidebar org switcher not found")
     opener.click()
-    page.wait_for_timeout(300)
     # Unanchored: "FO\\nFOOTFALL LLC\\nSubpromoter" must match. An exact
-    # ^FOOTFALL LLC$ name does not.
+    # ^FOOTFALL LLC$ name does not. Wait for the option instead of a fixed sleep;
+    # the off-screen mobile switcher never opens this list.
     name = re.compile(re.escape(org), re.I)
-    option = _first_visible(page.get_by_role("option", name=name))
+    option = _wait_role(page, "option", name, timeout=5000)
     if option is None:
-        option = _first_visible(page.get_by_role("menuitem", name=name))
+        option = _wait_role(page, "menuitem", name, timeout=1000)
     if option is None:
         option = _first_visible(page.get_by_text(name))
     if option is None:
@@ -739,6 +817,19 @@ def ensure_footfall(page, org=None):
     if not org_selected(current, org):
         raise SpeakeasyError(f"sidebar shows {current!r} after selecting {org}")
     return current
+
+
+def _wait_role(page, role, name, timeout=5000):
+    """Wait until a role is visible. None on timeout (nothing was clicked)."""
+    loc = page.get_by_role(role, name=name)
+    try:
+        target = loc.first
+        target.wait_for(state="visible", timeout=timeout)
+    except Exception:  # noqa: BLE001
+        return None
+    if not _is_visible(target):
+        return None
+    return target
 
 
 def _named_control(page, pattern):
@@ -842,9 +933,45 @@ def counters_from_modal(modal):
     return {label: _StepCounter(modal, label) for label in ("Total", "Men", "Women")}
 
 
-def collect_cards(page):
-    links = page.locator("a[href*='event-detail']")
-    cards, seen = [], set()
+def _row_opener(row):
+    """The row's first button (the event). The second button is the "…" menu."""
+    for sel in ("> button", ":scope > button", "button"):
+        try:
+            buttons = row.locator(sel)
+            if buttons.count():
+                return buttons.nth(0)
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
+def _harvest_rows(page, seen):
+    """Grid rows first (live Event Manager). Anchor links are the fallback."""
+    found = []
+    rows = page.locator(GRID_ROW_SELECTOR)
+    try:
+        count = rows.count()
+    except Exception:  # noqa: BLE001
+        count = 0
+    for i in range(count):
+        row = rows.nth(i)
+        try:
+            text = row.inner_text() or ""
+        except Exception:  # noqa: BLE001
+            continue
+        key = re.sub(r"\s+", " ", text).strip()
+        if not key or key in seen:
+            continue
+        card = parse_event_row(text)
+        if not card:
+            continue
+        card["opener"] = _row_opener(row)
+        card["row_text"] = key
+        seen.add(key)
+        found.append(card)
+    if found:
+        return found
+    links = page.locator(EVENT_LINK_SELECTOR)
     try:
         count = links.count()
     except Exception:  # noqa: BLE001
@@ -856,11 +983,105 @@ def collect_cards(page):
             text = link.inner_text() or ""
         except Exception:  # noqa: BLE001
             continue
-        card = parse_event_card(text, href)
-        if not card or not card.get("code") or card["code"] in seen:
+        key = href or re.sub(r"\s+", " ", text).strip()
+        if not key or key in seen:
             continue
-        seen.add(card["code"])
-        cards.append(card)
+        card = parse_event_row(text, href)
+        if not card:
+            continue
+        card["row_text"] = key
+        seen.add(key)
+        found.append(card)
+    return found
+
+
+def _reveal_more_events(page):
+    """Scroll the list, then a Next/Load more control, so a date below the
+    first screen of ~148 active events is still reached. False when nothing
+    further can be revealed."""
+    rows = page.locator(GRID_ROW_SELECTOR)
+    try:
+        before = rows.count()
+    except Exception:  # noqa: BLE001
+        before = 0
+    try:
+        if before:
+            rows.nth(before - 1).scroll_into_view_if_needed()
+            page.wait_for_timeout(300)
+            if rows.count() > before:
+                return True
+    except Exception:  # noqa: BLE001
+        pass
+    nxt = _first_visible(page.get_by_role("button", name=re.compile(r"^Next(?: page)?$|^Load more$|^Show more$", re.I)))
+    if nxt is None:
+        return False
+    try:
+        if nxt.is_disabled():
+            return False
+    except Exception:  # noqa: BLE001
+        pass
+    nxt.click()
+    page.wait_for_timeout(400)
+    return True
+
+
+def _search_events(page, night_iso):
+    """Type the date into a search box when the list did not show that night."""
+    try:
+        day = date.fromisoformat(night_iso)
+    except ValueError:
+        return False
+    query = f"{day.strftime('%b')} {day.day}"
+    try:
+        box = page.get_by_placeholder(re.compile(r"search", re.I))
+        if box.count() == 0:
+            box = page.locator("input[type='search'], input[placeholder*='Search' i]")
+    except Exception:  # noqa: BLE001
+        return False
+    field = _first_visible(box)
+    if field is None:
+        return False
+    try:
+        field.fill(query)
+        page.keyboard.press("Enter")
+    except Exception:  # noqa: BLE001
+        try:
+            field.fill(query)
+        except Exception:  # noqa: BLE001
+            return False
+    page.wait_for_timeout(500)
+    return True
+
+
+def _night_in(cards, night_iso):
+    return bool(night_iso) and any((card.get("date") or "")[:10] == night_iso for card in cards)
+
+
+def collect_cards(page, night_iso=None):
+    """Event rows currently rendered, scrolling or paging until `night_iso`
+    shows up or the list stops growing.
+
+    Live rows are div.grid > button, with no event-detail link and no EVE-
+    code in the text. a[href*='event-detail'] is only a fallback.
+    """
+    seen, cards = set(), []
+    searched = False
+    for _ in range(40):
+        before = len(cards)
+        for card in _harvest_rows(page, seen):
+            cards.append(card)
+        if _night_in(cards, night_iso):
+            return cards
+        if len(cards) == before:
+            if night_iso and not searched and _search_events(page, night_iso):
+                searched = True
+                continue
+            break
+        if not _reveal_more_events(page):
+            if night_iso and not searched and _search_events(page, night_iso):
+                searched = True
+                continue
+            break
     if cards:
         return cards
     try:
@@ -874,11 +1095,14 @@ def load_events(page, night=None, venue=None):
     """Active events first. Past/closed tabs are scanned only when the active
     tab does not already contain a usable event for night+venue."""
     found = []
+    night_iso = None
+    if night is not None:
+        night_iso = night.isoformat() if hasattr(night, "isoformat") else str(night)[:10]
     for tab in ("active",) + OTHER_EVENT_TABS:
         try:
             page.goto(event_manager_url(tab), wait_until="domcontentloaded")
             _wait(page)
-            cards = collect_cards(page)
+            cards = collect_cards(page, night_iso)
         except SpeakeasyError:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -903,22 +1127,50 @@ def load_events(page, night=None, venue=None):
     return found
 
 
+def _event_id_from_url(url):
+    match = re.search(r"[?&]eventId=([0-9a-f-]{36})", url or "", re.I)
+    return match.group(1) if match else ""
+
+
 def open_guest_list(page, event, night):
+    """Open the night's guest list.
+
+    A grid row has no event-detail URL yet: click its first button, read
+    EVE-… from the event-detail URL, then click Guest list. A known eventId
+    (no row button) still navigates directly.
+    """
     event_id = event.get("event_id")
-    if event_id:
+    opener = event.get("opener")
+    if event_id and opener is None:
         page.goto(guest_list_url(event.get("date") or night, event_id), wait_until="domcontentloaded")
         _wait(page)
         return page.url
-    url = event.get("url") or f"{ORIGIN}/event-detail/{event.get('code')}?isMode=View"
-    if url.startswith("/"):
-        url = ORIGIN + url
-    page.goto(url, wait_until="domcontentloaded")
-    _wait(page)
-    button = _named_control(page, re.compile(r"Guest list", re.I))
+    if opener is not None:
+        opener.click()
+        _wait(page)
+        found = re.search(r"EVE-[A-Z0-9]+", getattr(page, "url", "") or "", re.I)
+        if not found:
+            raise SpeakeasyError("event row did not open an event-detail page")
+        event["code"] = found.group(0).upper()
+        event["url"] = page.url
+    else:
+        url = event.get("url") or (f"{ORIGIN}/event-detail/{event['code']}?isMode=View" if event.get("code") else "")
+        if not url:
+            raise SpeakeasyError("event row has no opener")
+        if url.startswith("/"):
+            url = ORIGIN + url
+        page.goto(url, wait_until="domcontentloaded")
+        _wait(page)
+    button = _named_control(page, re.compile(r"^Guest list$", re.I))
+    if button is None:
+        button = _named_control(page, re.compile(r"Guest list", re.I))
     if button is None:
         raise SpeakeasyError("Guest list button not found on the event page")
     button.click()
     _wait(page)
+    found_id = _event_id_from_url(page.url)
+    if found_id:
+        event["event_id"] = found_id
     return page.url
 
 
