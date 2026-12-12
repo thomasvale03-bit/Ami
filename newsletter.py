@@ -175,8 +175,8 @@ def export(records, fmt="json"):
 PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{title} | Playmaker Entertainment</title>
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700&family=Inter:wght@400;700&display=swap" rel="stylesheet">
-<style>body{{margin:0;background:#050505;color:#F5F5F5;font-family:Inter,Helvetica,Arial,sans-serif}}
-.c{{max-width:560px;margin:48px auto;background:#0d0d0d;border:1px solid #2b2414;border-radius:14px;overflow:hidden;text-align:center}}
+<style>body{{margin:0;background:#000000;color:#F5F5F5;font-family:Inter,Helvetica,Arial,sans-serif}}
+.c{{max-width:560px;margin:48px auto;background:#000000;border:1px solid #2b2414;border-radius:14px;overflow:hidden;text-align:center}}
 .bar{{height:4px;background:linear-gradient(90deg,#AA6C08,#F7DD72,#D4AF37,#AA6C08)}}
 .p{{padding:36px 32px}}.k{{font-size:12px;letter-spacing:4px;text-transform:uppercase;color:#D4AF37;font-weight:700;margin:0 0 12px}}
 h1{{font-family:'Playfair Display',Georgia,serif;font-size:32px;line-height:38px;margin:0}}
@@ -184,7 +184,7 @@ p.b{{color:#BDBDBD;font-size:16px;line-height:24px;margin:16px 0 0}}
 a.btn{{display:inline-block;margin-top:26px;padding:13px 34px;border-radius:30px;background:#D4AF37;color:#0d0d0d;font-weight:700;text-decoration:none}}
 .f{{color:#5f5f5f;font-size:12px;padding:0 32px 28px}}</style></head>
 <body><div class="c"><div class="bar"></div><div class="p">
-<img src="https://playmakerentertainment.com/brand/logo-email.jpg" width="220" alt="Playmaker Entertainment" style="max-width:100%;margin-bottom:24px">
+<img src="https://amy-production-1616.up.railway.app/brand/playmaker-lettering.png" width="280" height="87" alt="Playmaker Entertainment" style="max-width:92%;height:auto;margin-bottom:24px">
 <p class="k">{kicker}</p><h1>{title}</h1><p class="b">{body}</p>
 <a class="btn" href="https://playmakerentertainment.com">Visit Playmaker</a></div>
 <div class="f">Questions? Email <a href="mailto:info@playmakerentertainment.com" style="color:#C9A84C">info@playmakerentertainment.com</a><br>Playmaker Entertainment &middot; Las Vegas</div></div></body></html>"""

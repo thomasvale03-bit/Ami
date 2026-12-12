@@ -19,7 +19,7 @@ from datetime import date, timedelta
 
 CONTACT = "info@playmakerentertainment.com"
 SIGNUP = "https://playmakerentertainment.com"
-LOGO = "https://playmakerentertainment.com/brand/logo-email.jpg"
+LOGO = "https://amy-production-1616.up.railway.app/brand/playmaker-lettering.png"
 LINEUP_FILES = (("weekly_nightclub.jpg", "lineup-nightclub", "TAO Group nightclub lineup"),
                 ("weekly_dayclub.jpg", "lineup-dayclub", "TAO Group dayclub lineup"))
 VENUE_CODES = {"OMNIA Nightclub": "OMNC", "Hakkasan Nightclub": "HKLV", "JEWEL Nightclub": "JWL",
@@ -540,15 +540,15 @@ def render_html(start, end, picks, pick_cids, also, liv_xs=None):
     also_block = (H("Also This Week") + '<tr><td style="padding:2px 14px 14px;"><table role="presentation" '
                   f'width="100%" cellpadding="0" cellspacing="0" border="0">{rows}</table></td></tr>') if also else ""
     liv_block = _liv_xs_html(liv_xs)
-    return f'''<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="x-apple-disable-message-reformatting"><meta name="color-scheme" content="light only">
+    return f'''<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="x-apple-disable-message-reformatting"><meta name="color-scheme" content="dark"><meta name="supported-color-schemes" content="dark">
 <title>This Week in Vegas | Playmaker Entertainment</title>
-<style>body{{margin:0;padding:0;background:#050505;}}img{{border:0;}}@media screen and (max-width:620px){{.container{{width:100%!important;}}.col{{display:block!important;width:100%!important;box-sizing:border-box;}}.col img{{max-width:100%!important;}}}}</style></head>
-<body bgcolor="#050505" style="margin:0;background:#050505;">
-<div style="display:none;max-height:0;overflow:hidden;">{names} headline this week. Get on the list.</div>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#050505"><tr><td align="center" style="padding:16px 8px;">
-<table role="presentation" class="container" width="600" cellpadding="0" cellspacing="0" border="0" bgcolor="#0d0d0d" style="width:100%;max-width:600px;background:#0d0d0d;border:1px solid #2a2310;border-radius:14px;">
+<style>body{{margin:0;padding:0;background:#000000;}}img{{border:0;}}:root{{color-scheme:dark;supported-color-schemes:dark;}}@media screen and (max-width:620px){{.container{{width:100%!important;}}.col{{display:block!important;width:100%!important;box-sizing:border-box;}}.col img{{max-width:100%!important;}}}}</style></head>
+<body bgcolor="#000000" style="margin:0;background-color:#000000;background-image:linear-gradient(#000000,#000000);">
+<div style="display:none;max-height:0;overflow:hidden;color:#000000;">{names} headline this week. Get on the list.</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#000000" style="background-color:#000000;background-image:linear-gradient(#000000,#000000);"><tr><td align="center" bgcolor="#000000" style="padding:16px 8px;background-color:#000000;">
+<table role="presentation" class="container" width="600" cellpadding="0" cellspacing="0" border="0" bgcolor="#000000" style="width:100%;max-width:600px;background-color:#000000;background-image:linear-gradient(#000000,#000000);border:1px solid #2a2310;border-radius:14px;">
 <tr><td height="4" bgcolor="#D4AF37" style="height:4px;font-size:0;line-height:4px;background:#D4AF37;background-image:linear-gradient(90deg,#AA6C08,#F7DD72,#D4AF37,#AA6C08);border-radius:14px 14px 0 0;"></td></tr>
-<tr><td align="center" style="padding:18px 20px 2px;"><img src="{LOGO}" width="180" alt="Playmaker Entertainment" style="display:block;width:180px;height:auto;"></td></tr>
+<tr><td align="center" bgcolor="#000000" style="padding:18px 20px 2px;background-color:#000000;"><img src="{LOGO}" width="300" height="94" alt="Playmaker Entertainment" style="display:block;width:300px;max-width:92%;height:auto;"></td></tr>
 <tr><td align="center" style="padding:8px 20px 6px;"><h1 style="margin:0;font-family:'Playfair Display',Georgia,serif;font-size:30px;line-height:36px;color:#F5F5F5;">This Week in Vegas</h1>
 <p style="margin:6px 0 0;{F}font-size:14px;line-height:20px;color:#BDBDBD;">Big names, best rooms, and you&rsquo;re on the list.</p></td></tr>
 {H(f"The Lineup &middot; {start:%b} {start.day}&ndash;{end:%b} {end.day}")}

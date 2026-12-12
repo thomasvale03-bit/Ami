@@ -237,8 +237,8 @@ def _ticket_in_banner_html(compact=False):
     """High-contrast table-based ticket-in banner for Gmail / iPhone Mail.
 
     Explicit bgcolor + linear-gradient backgrounds so the gold border and
-    light text stay readable if a client ignores color-scheme:light only
-    (common in iOS dark mode). compact=True is the in-card version.
+    light text stay put. The page declares color-scheme dark on #000000 so
+    iOS Mail does not invert the email to white. compact=True is the in-card version.
     """
     e = _html.escape
     pad = "14px 16px 16px 16px" if compact else "20px 18px 22px 18px"
@@ -268,8 +268,8 @@ def _ticket_in_banner_html(compact=False):
         return f'      {inner}\n'
     return (
         f'    {TICKET_IN_MARK}\n'
-        f'    <tr><td bgcolor="#0d0d0d" class="px bg-card" style="background-color:#0d0d0d;background-image:'
-        f'linear-gradient(#0d0d0d,#0d0d0d);padding:18px 40px 0 40px;">\n'
+        f'    <tr><td bgcolor="#000000" class="px bg-card" style="background-color:#000000;background-image:'
+        f'linear-gradient(#000000,#000000);padding:18px 40px 0 40px;">\n'
         f'      {inner}\n'
         f'    </td></tr>\n\n'
     )
@@ -330,8 +330,8 @@ def _liv_html(bookings, rules=None):
     parts.append(p.format(e(bottom[8]) + "<br>" + e(bottom[9])))
     body = "\n      ".join(parts)
     return ('    <!-- LIV guest list (Tom\'s format) -->\n'
-            '    <tr><td bgcolor="#0d0d0d" class="px bg-card" style="background-color:#0d0d0d;background-image:'
-            'linear-gradient(#0d0d0d,#0d0d0d);padding:30px 40px 0 40px;">\n'
+            '    <tr><td bgcolor="#000000" class="px bg-card" style="background-color:#000000;background-image:'
+            'linear-gradient(#000000,#000000);padding:30px 40px 0 40px;">\n'
             '      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
             'style="background-color:#141414;border-left:3px solid #D4AF37;border-radius:6px;">'
             '<tr><td style="padding:20px 22px;">\n      ' + body + '\n      </td></tr></table>\n    </td></tr>\n\n')
@@ -423,8 +423,8 @@ def _xs_terms_html(terms):
                      f'font-size:15px;color:#FFFFFF;"><strong>{e(block[0])}</strong></p>')
         parts += [p.format(e(x)) for x in block[1:]]
     return ('    <!-- XS guest list terms (Tom\'s night rules) -->\n'
-            '    <tr><td bgcolor="#0d0d0d" class="px bg-card" style="background-color:#0d0d0d;background-image:'
-            'linear-gradient(#0d0d0d,#0d0d0d);padding:12px 40px 0 40px;">\n'
+            '    <tr><td bgcolor="#000000" class="px bg-card" style="background-color:#000000;background-image:'
+            'linear-gradient(#000000,#000000);padding:12px 40px 0 40px;">\n'
             '      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
             'style="background-color:#141414;border-left:3px solid #D4AF37;border-radius:6px;">'
             '<tr><td style="padding:20px 22px;">\n      ' + "\n      ".join(parts)
@@ -891,10 +891,10 @@ def _zouk_door_html(lines):
     door, line_note = top[blank[1] + 1:blank[2]], top[blank[2] + 1:]
     p = '<p style="margin:0;">{}</p>'
     out = ['<tr><td align="center" style="padding:26px 32px 8px 32px;font-family:Inter,Helvetica,Arial,sans-serif;'
-           'font-size:13px;letter-spacing:3px;color:#D4AF37;font-weight:800;background-color:#0d0d0d;" '
-           'bgcolor="#0d0d0d">&#9660; MUST SHOW THIS AT THE DOOR &#9660;</td></tr>',
-           '<tr><td style="padding:0 32px 8px 32px;background-color:#0d0d0d;background-image:linear-gradient('
-           '#0d0d0d,#0d0d0d);" bgcolor="#0d0d0d">',
+           'font-size:13px;letter-spacing:3px;color:#D4AF37;font-weight:800;background-color:#000000;" '
+           'bgcolor="#000000">&#9660; MUST SHOW THIS AT THE DOOR &#9660;</td></tr>',
+           '<tr><td style="padding:0 32px 8px 32px;background-color:#000000;background-image:linear-gradient('
+           '#000000,#000000);" bgcolor="#000000">',
            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:3px '
            'solid #D4AF37;border-radius:10px;background-color:#111111;background-image:linear-gradient(#111111,'
            '#111111);" bgcolor="#111111">',
