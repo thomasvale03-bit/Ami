@@ -150,12 +150,21 @@ class UrvenueVenuesBookable(unittest.TestCase):
                           ("Encore Beach Club", "Encore Beach Club"),
                           ("Encore Beach Club At Night", "Encore Beach Club At Night")):
             self.assertEqual(rules.normalize_venue_name(raw), want)
-            self.assertTrue(rules.is_urvenue(want))
+            if want in ("LIV Nightclub", "LIV Beach"):
+                self.assertTrue(rules.is_speakeasy_liv(want))
+                self.assertFalse(rules.is_urvenue(want))
+            else:
+                self.assertTrue(rules.is_urvenue(want))
+                self.assertFalse(rules.is_speakeasy_liv(want))
             self.assertTrue(rules.is_known_vegas_venue(want))
             self.assertFalse(rules.is_manual_venue(want))
         self.assertFalse(rules.is_urvenue("ZOUK"))
+        self.assertFalse(rules.is_speakeasy_liv("ZOUK"))
         self.assertTrue(rules.is_nightclub("LIV Nightclub") and rules.is_nightclub("XS Nightclub"))
         self.assertFalse(rules.is_nightclub("LIV Beach"))
+        self.assertNotIn("LIV Nightclub", rules.URVENUE_VENUES)
+        self.assertNotIn("LIV Beach", rules.URVENUE_VENUES)
+        self.assertIn("XS Nightclub", rules.URVENUE_VENUES)
 
 
 class ExistingVenuesUnchanged(unittest.TestCase):

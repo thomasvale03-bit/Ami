@@ -37,6 +37,11 @@ import posh
 import posh_lookup
 
 log = logging.getLogger("amy.posh_webhook")
+# Cursive Playmaker wordmark for guest emails. Same file the templates reference.
+PLAYMAKER_LETTERING_PATH = "/brand/playmaker-lettering.png"
+PLAYMAKER_LETTERING_FILE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "templates", "email", "assets", "playmaker-lettering.png")
 VEGAS = ZoneInfo("America/Los_Angeles")
 SUBJECT = "NEW POSH SIGNUP (webhook)"
 WEBHOOK_MARKER = "SOURCE: POSH WEBHOOK"
@@ -724,7 +729,8 @@ WEBSITE_VENUES = {
     "Las Vegas": {"OMNIA", "Hakkasan", "Marquee", "TAO", "JEWEL", "AYU", "Drai's After Hours",
                   "Marquee Dayclub", "TAO Beach Dayclub", "OMNIA Dayclub", "Liquid Pool Lounge",
                   "Palm Tree Beach Club", "LAVO Party Brunch",
-                  # urvenue.me venues, booked by the worker (Thomas, Nov 21 2026)
+                  # Booked by the worker (Thomas, Nov 21 2026). LIV / LIV Beach moved to
+                  # Speakeasy Manager on Dec 11 2026; XS and Encore stay on urvenue.me.
                   "LIV", "LIV Beach", "XS", "Encore Beach Club", "Encore Beach Club At Night",
                   # no booking platform: PME/GuestlistGo door confirmation email +
                   # team@ "add to the <venue> list" email from the worker (Thomas, Nov 24 2026)
@@ -1569,6 +1575,21 @@ def make_handler(intake, store=None):
                 return self._reply(502, "export failed")
             self._send(200, ctype, body)
 
+        def _brand_logo(self):
+            try:
+                with open(PLAYMAKER_LETTERING_FILE, "rb") as fh:
+                    data = fh.read()
+            except OSError:
+                return self._reply(404, "not found")
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(data)))
+            # Email clients fetch this once and cache it. A new filename ships a new mark.
+            self.send_header("Cache-Control", "public, max-age=604800")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(data)
+
         def _reply(self, code, text):
             data = json.dumps({"result": text}).encode()
             self.send_response(code)
@@ -1598,6 +1619,8 @@ def make_handler(intake, store=None):
                 return self._newsletter_click("unsubscribe", "follow_up_email")
             if path == "/newsletter/export":
                 return self._newsletter_export()
+            if path == PLAYMAKER_LETTERING_PATH:
+                return self._brand_logo()
             self._reply(404, "not found")
 
         def _send_branded(self):

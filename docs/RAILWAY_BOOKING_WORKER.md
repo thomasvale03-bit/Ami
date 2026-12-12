@@ -96,8 +96,8 @@ not treated as a stall.
 | `AMY_WORKER_DIR` | `/data/worker` on a **volume** (ledger + screenshots) |
 | `AMY_BROWSER_PROFILE` | `/data/worker/profile` (keeps Cloudflare clearance cookies) |
 | `AMY_BROWSER_PROXY` | residential proxy URL if Cloudflare blocks Railway IPs |
-| `AMY_WORKER_DRAIS`, `SPEAKEASY_EMAIL`, `SPEAKEASY_PASSWORD` | unused for booking (Drai's is email-only; Speakeasy probe still uses these) |
-| `URVENUE_EMAIL` (default info@playmakerentertainment.com), `URVENUE_PASSWORD` | urvenue.me login for LIV, LIV Beach, XS, Encore Beach Club (+ At Night). The worker tries the UrGuestlist API first (`POST users/login`, `GET guestlist/dayview`, `POST guestlist/mylist` to add), then falls back to the browser on a pre-write API error. A guest is always added, even if already on the list. Set `URVENUE_API_DISABLE=true` to skip the API. Box worker: `/home/box/.config/amy-worker.env`. Missing password + expired session = pre-submit retry, no guest email. Optional `URVENUE_VENUE_IDS` JSON override (`{"LIV Nightclub": "2386/1121561"}`). Read-only check: `python3 booking_worker.py --probe-urvenue "XS Nightclub" 2026-12-04` |
+| `SPEAKEASY_EMAIL`, `SPEAKEASY_PASSWORD` | Speakeasy Manager (`https://manager.spkeasy.com/login`) for LIV Nightclub and LIV Beach. After login the worker switches the sidebar to **FOOTFALL LLC** (Promoter groups). Optional `SPEAKEASY_LOGIN_URL` overrides the login page. Drai's is still email-only. Read-only: `python3 booking_worker.py --probe-speakeasy "LIV Nightclub" 2026-12-13` |
+| `URVENUE_EMAIL` (default info@playmakerentertainment.com), `URVENUE_PASSWORD` | urvenue.me login for XS, Encore Beach Club (+ At Night). LIV is no longer booked here. The worker tries the UrGuestlist API first (`POST users/login`, `GET guestlist/dayview`, `POST guestlist/mylist` to add), then falls back to the browser on a pre-write API error. A guest is always added, even if already on the list. Set `URVENUE_API_DISABLE=true` to skip the API. Box worker: `/home/box/.config/amy-worker.env`. Missing password + expired session = pre-submit retry, no guest email. Optional `URVENUE_VENUE_IDS` JSON override. Read-only check: `python3 booking_worker.py --probe-urvenue "XS Nightclub" 2026-12-04` |
 | `AMY_BROWSER_LAUNCH` | `plain`: start a normal Chrome and attach over CDP (needed for Cloudflare) |
 | `AMY_WORKER_ALERTS` | `true` to email team@ (WATCHDOG_ALERT_TO) on each manual/uncertain stop |
 | `AMY_SIGNUP_MODE` | must be unset |
@@ -142,7 +142,8 @@ Untested from Railway's datacenter IPs.
   has no systemd or cron; after a box restart run `tools/run_worker_box.sh ensure`
   (one shell command, e.g. from AMYI's daily check). Log: `/workspace/amy-worker/worker.log`.
 * Probes: `python booking_worker.py --probe` (TAO) and `--probe-speakeasy`
-  (logs in, opens one list, adds nothing).
+  (logs in, opens one list, adds nothing). `--probe-speakeasy "LIV Nightclub" 2026-12-13`
+  switches to FOOTFALL LLC and reports that night's event without adding a guest.
 
 ### LIV / LIV Beach night terms (Nov 21 2026)
 

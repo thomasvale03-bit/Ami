@@ -25,23 +25,31 @@ DAYLIFE_VENUES = [
 
 PAUSED_VENUES = {"Drai's"}  # never submit unless explicitly reactivated
 
-# Human-only clubs: the worker never books these. Empty since Nov 21 2026:
-# LIV, LIV Beach, XS and Encore are booked on urvenue.me (URVENUE_VENUES).
+# Human-only clubs: the worker never books these. Empty since Nov 21 2026.
 MANUAL_VENUES = set()
 
-# Wynn / Fontainebleau clubs booked on Playmaker's urvenue.me (UrGuestlist)
-# account (Thomas, Nov 21 2026). ZOUK and Ghostbar are confirmation-email
-# only (see ZOUK_VENUE / GHOSTBAR_VENUE below).
+# Wynn clubs still booked on Playmaker's urvenue.me (UrGuestlist) account.
+# LIV Nightclub and LIV Beach moved to Speakeasy Manager on Dec 11 2026
+# (SPEAKEASY_LIV_VENUES). ZOUK and Ghostbar are confirmation-email only
+# (see ZOUK_VENUE / GHOSTBAR_VENUE below).
 URVENUE_VENUES = {
-    "LIV Nightclub",
-    "LIV Beach",
     "XS Nightclub",
     "Encore Beach Club",
     "Encore Beach Club At Night",
 }
 # urvenue nightclubs: a closed list falls back through DEFAULT_ROUTING
 # (OMNIA first) like the TAO nightclubs; the dayclubs go on hold instead.
-URVENUE_NIGHTCLUBS = {"LIV Nightclub", "XS Nightclub"}
+URVENUE_NIGHTCLUBS = {"XS Nightclub"}
+
+# LIV Nightclub and LIV Beach (LIV Dayclub normalizes to LIV Beach) are
+# booked on Speakeasy Manager (manager.spkeasy.com) under the FOOTFALL LLC
+# promoter group. LIV Nightclub is a nightclub for fallback; LIV Beach holds
+# when the list is closed, same as before the move off urvenue.
+SPEAKEASY_LIV_VENUES = {
+    "LIV Nightclub",
+    "LIV Beach",
+}
+SPEAKEASY_LIV_NIGHTCLUBS = {"LIV Nightclub"}
 
 # Last night JEWEL may be booked automatically (owner: no JEWEL after Nov 21, 2026).
 JEWEL_LAST_NIGHT = "2026-11-21"
@@ -209,18 +217,25 @@ def is_scottsdale(name):
 
 def is_known_vegas_venue(name):
     return (name in ALL_AUTHORIZED_VENUES or is_drais(name) or is_door_venue(name) or is_manual_venue(name)
-            or is_urvenue(name))
+            or is_urvenue(name) or is_speakeasy_liv(name))
 
 
 def is_urvenue(name):
-    """LIV, LIV Beach, XS, Encore Beach Club (+ At Night): booked on urvenue.me."""
+    """XS, Encore Beach Club (+ At Night): booked on urvenue.me.
+    LIV and LIV Beach are Speakeasy (is_speakeasy_liv), not urvenue."""
     key = (name or "").strip()
     return VENUE_ALIASES.get(key.lower(), key) in URVENUE_VENUES
 
 
+def is_speakeasy_liv(name):
+    """LIV Nightclub and LIV Beach / LIV Dayclub: Speakeasy Manager, FOOTFALL LLC."""
+    key = (name or "").strip()
+    return VENUE_ALIASES.get(key.lower(), key) in SPEAKEASY_LIV_VENUES
+
+
 def is_nightclub(name):
-    """TAO nightclubs plus the urvenue nightclubs (LIV, XS)."""
-    return name in NIGHTCLUBS or name in URVENUE_NIGHTCLUBS
+    """TAO nightclubs plus XS and LIV Nightclub (closed lists fall back)."""
+    return name in NIGHTCLUBS or name in URVENUE_NIGHTCLUBS or name in SPEAKEASY_LIV_NIGHTCLUBS
 
 
 def is_manual_venue(name):
@@ -442,7 +457,7 @@ def keep_requested_night(venue, date_obj):
     no_list/closed night (also so fallback can run); off-schedule Drai's
     dates (Mon-Wed) are still dropped. Verified-dark daylife is dropped.
     """
-    if venue in NIGHTCLUBS or venue in URVENUE_NIGHTCLUBS or is_door_venue(venue):
+    if is_nightclub(venue) or is_door_venue(venue):
         return True  # ZOUK / Ghostbar: open nights are email-only; closed nights fall back
     if is_drais(venue):
         return night_rules_closed(venue, date_obj) or _scheduled_open(venue, date_obj) is not False

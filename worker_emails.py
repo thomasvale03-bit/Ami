@@ -70,8 +70,8 @@ def update_subject(subject, bookings):
     # urvenue refs (UV-...) are internal and never shown to the guest; those
     # nights are named by venue + date instead, which keeps each update's
     # subject unique for /send-branded dedupe (Thomas, Nov 21 2026).
-    ids = sorted({i[:8] for b in bookings if b.get("order_id") and not is_urvenue(b) and not is_tao_no_order(b) for i in order_ids_of(b)})
-    uv = sorted({(b["date"], b["venue"]) for b in bookings if is_urvenue(b) or is_tao_no_order(b)})
+    ids = sorted({i[:8] for b in bookings if b.get("order_id") and not _hides_order_id(b) for i in order_ids_of(b)})
+    uv = sorted({(b["date"], b["venue"]) for b in bookings if _hides_order_id(b)})
     parts = ([f"Order {' + '.join(ids)}"] if ids else []) + [
         f"{v} {date.fromisoformat(d).strftime('%b')} {date.fromisoformat(d).day}" for d, v in uv]
     tail = f" ({' + '.join(parts)})" if parts else ""
@@ -94,6 +94,14 @@ URVENUE_SYSTEM = "urvenue"
 
 def is_urvenue(b):
     return (b or {}).get("system") == URVENUE_SYSTEM
+
+
+SPEAKEASY_SYSTEM = "speakeasy"
+
+
+def _hides_order_id(b):
+    """urvenue and Speakeasy LIV refs are internal. Guests see the venue and date."""
+    return is_urvenue(b) or is_liv(b) or is_tao_no_order(b)
 
 
 def order_ids_of(b):
@@ -169,7 +177,10 @@ TICKET_IN_EMOJI = "\U0001F39F\uFE0F"  # 🎟️
 
 
 def is_liv(b):
-    return is_urvenue(b) and b.get("venue") in LIV_VENUES
+    """LIV door-ticket nights. Historical rows were system urvenue; new rows
+    are system speakeasy (FOOTFALL LLC on manager.spkeasy.com)."""
+    rec = b or {}
+    return rec.get("venue") in LIV_VENUES and rec.get("system") in (URVENUE_SYSTEM, SPEAKEASY_SYSTEM)
 
 
 def _liv_day(iso):
@@ -226,8 +237,8 @@ def _ticket_in_banner_html(compact=False):
     """High-contrast table-based ticket-in banner for Gmail / iPhone Mail.
 
     Explicit bgcolor + linear-gradient backgrounds so the gold border and
-    light text stay readable if a client ignores color-scheme:light only
-    (common in iOS dark mode). compact=True is the in-card version.
+    light text stay put. The page declares color-scheme dark on #000000 so
+    iOS Mail does not invert the email to white. compact=True is the in-card version.
     """
     e = _html.escape
     pad = "14px 16px 16px 16px" if compact else "20px 18px 22px 18px"
@@ -257,8 +268,8 @@ def _ticket_in_banner_html(compact=False):
         return f'      {inner}\n'
     return (
         f'    {TICKET_IN_MARK}\n'
-        f'    <tr><td bgcolor="#0d0d0d" class="px bg-card" style="background-color:#0d0d0d;background-image:'
-        f'linear-gradient(#0d0d0d,#0d0d0d);padding:18px 40px 0 40px;">\n'
+        f'    <tr><td bgcolor="#000000" class="px bg-card" style="background-color:#000000;background-image:'
+        f'linear-gradient(#000000,#000000);padding:18px 40px 0 40px;">\n'
         f'      {inner}\n'
         f'    </td></tr>\n\n'
     )
@@ -319,8 +330,8 @@ def _liv_html(bookings, rules=None):
     parts.append(p.format(e(bottom[8]) + "<br>" + e(bottom[9])))
     body = "\n      ".join(parts)
     return ('    <!-- LIV guest list (Tom\'s format) -->\n'
-            '    <tr><td bgcolor="#0d0d0d" class="px bg-card" style="background-color:#0d0d0d;background-image:'
-            'linear-gradient(#0d0d0d,#0d0d0d);padding:30px 40px 0 40px;">\n'
+            '    <tr><td bgcolor="#000000" class="px bg-card" style="background-color:#000000;background-image:'
+            'linear-gradient(#000000,#000000);padding:30px 40px 0 40px;">\n'
             '      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
             'style="background-color:#141414;border-left:3px solid #D4AF37;border-radius:6px;">'
             '<tr><td style="padding:20px 22px;">\n      ' + body + '\n      </td></tr></table>\n    </td></tr>\n\n')
@@ -412,18 +423,24 @@ def _xs_terms_html(terms):
                      f'font-size:15px;color:#FFFFFF;"><strong>{e(block[0])}</strong></p>')
         parts += [p.format(e(x)) for x in block[1:]]
     return ('    <!-- XS guest list terms (Tom\'s night rules) -->\n'
-            '    <tr><td bgcolor="#0d0d0d" class="px bg-card" style="background-color:#0d0d0d;background-image:'
-            'linear-gradient(#0d0d0d,#0d0d0d);padding:12px 40px 0 40px;">\n'
+            '    <tr><td bgcolor="#000000" class="px bg-card" style="background-color:#000000;background-image:'
+            'linear-gradient(#000000,#000000);padding:12px 40px 0 40px;">\n'
             '      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
             'style="background-color:#141414;border-left:3px solid #D4AF37;border-radius:6px;">'
             '<tr><td style="padding:20px 22px;">\n      ' + "\n      ".join(parts)
             + '\n      </td></tr></table>\n    </td></tr>\n\n')
 
 
+def _platform_list(b):
+    """A night booked on urvenue or Speakeasy LIV, not a TAO order."""
+    return is_urvenue(b) or is_liv(b)
+
+
 def _urvenue_html(page, bookings, email=None, rules=None):
     """urvenue nights: Wynn app steps (XS / Encore) and/or the LIV door-list
     check-in. They replace the TAO passes steps when no TAO night is in the
-    email, otherwise they are added after them."""
+    email, otherwise they are added after them. Speakeasy LIV uses the same
+    door-ticket block as the old urvenue LIV rows."""
     parts = []
     if any(is_wynn(b) for b in bookings):
         parts.append(_wynn_html(bookings, email, rules))
@@ -433,7 +450,7 @@ def _urvenue_html(page, bookings, email=None, rules=None):
         page = _inject_ticket_in_banner(page)
     if not parts:
         return page
-    only = all(is_urvenue(b) for b in bookings)
+    only = all(_platform_list(b) for b in bookings)
     a, b = page.index("<!-- How to get passes -->"), page.index("<!-- Before you go -->")
     if only:
         hero = ("Save this email and show it with your ID at check-in." if all(is_liv(x) for x in bookings)
@@ -441,7 +458,7 @@ def _urvenue_html(page, bookings, email=None, rules=None):
         page = page.replace("Follow the steps to grab your passes before you head out.", hero)
         a, b = page.index("<!-- How to get passes -->"), page.index("<!-- Before you go -->")
         return page[:a] + "".join(parts) + page[b:]
-    page = _label_tao_steps(page, [x["venue"] for x in _sorted(bookings) if not is_urvenue(x)])
+    page = _label_tao_steps(page, [x["venue"] for x in _sorted(bookings) if not _platform_list(x)])
     b = page.index("<!-- Before you go -->")
     return page[:b] + "".join(parts) + page[b:]
 
@@ -462,7 +479,7 @@ def _label_tao_steps(page, venues):
 def _card_event(b):
     """Night-card subtitle: urvenue nights also show the start time when known."""
     event = (b.get("event") or "").strip()
-    when = (b.get("event_time") or "").strip() if is_urvenue(b) else ""
+    when = (b.get("event_time") or "").strip() if _platform_list(b) else ""
     return " \u00b7 ".join(x for x in (event, when) if x) or b.get("event")
 
 
@@ -482,7 +499,7 @@ def guest_email(request, bookings, update=False, pending=None):
     lines = []
     for b in sorted(bookings, key=lambda b: (b["date"], b["venue"])):
         event = (b.get("event") or "").strip()
-        if is_urvenue(b) or is_tao_no_order(b):
+        if _platform_list(b) or is_tao_no_order(b):
             show = ", ".join(x for x in (event, (b.get("event_time") or "").strip()) if x)
             inner = f"{show} — on the guest list" if show else "on the guest list"
         else:
@@ -554,7 +571,9 @@ def team_email(ref, raw, request, bookings, update=False, pending=None):
                           f"booked here because {b['split_of']} could not take it")
         nights.append(f"{_long(b['date'])} — {b['venue']}" + (f" ({event}{when})" if event else "")
                       + party_bit
-                      + (f"\n✅ Added to the {b['venue']} guest list on urvenue ({b.get('list_item') or 'General List'}, "
+                      + (f"\n✅ Added to the {b['venue']} guest list on Speakeasy Manager "
+                         f"(FOOTFALL LLC) — Ref {b['order_id']}" if is_liv(b) and b.get("system") == SPEAKEASY_SYSTEM
+                         else f"\n✅ Added to the {b['venue']} guest list on urvenue ({b.get('list_item') or 'General List'}, "
                          f"owner Thomas Vale) — Ref {b['order_id']}" if is_urvenue(b)
                          else f"\n✅ Signed up — {b['order_id']}" if is_tao_no_order(b)
                          else f"\n✅ Signed up — Order ID {order_label(b)}")
@@ -872,10 +891,10 @@ def _zouk_door_html(lines):
     door, line_note = top[blank[1] + 1:blank[2]], top[blank[2] + 1:]
     p = '<p style="margin:0;">{}</p>'
     out = ['<tr><td align="center" style="padding:26px 32px 8px 32px;font-family:Inter,Helvetica,Arial,sans-serif;'
-           'font-size:13px;letter-spacing:3px;color:#D4AF37;font-weight:800;background-color:#0d0d0d;" '
-           'bgcolor="#0d0d0d">&#9660; MUST SHOW THIS AT THE DOOR &#9660;</td></tr>',
-           '<tr><td style="padding:0 32px 8px 32px;background-color:#0d0d0d;background-image:linear-gradient('
-           '#0d0d0d,#0d0d0d);" bgcolor="#0d0d0d">',
+           'font-size:13px;letter-spacing:3px;color:#D4AF37;font-weight:800;background-color:#000000;" '
+           'bgcolor="#000000">&#9660; MUST SHOW THIS AT THE DOOR &#9660;</td></tr>',
+           '<tr><td style="padding:0 32px 8px 32px;background-color:#000000;background-image:linear-gradient('
+           '#000000,#000000);" bgcolor="#000000">',
            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:3px '
            'solid #D4AF37;border-radius:10px;background-color:#111111;background-image:linear-gradient(#111111,'
            '#111111);" bgcolor="#111111">',

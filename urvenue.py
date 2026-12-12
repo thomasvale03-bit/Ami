@@ -1,14 +1,16 @@
-"""Guest-list sign-ups on Playmaker's urvenue.me (UrGuestlist) account for
-LIV, LIV Beach, XS, Encore Beach Club and Encore Beach Club At Night
-(Thomas, Nov 21 2026).
+"""Guest-list sign-ups on Playmaker's urvenue.me (UrGuestlist) account.
+
+The worker books XS Nightclub, Encore Beach Club and Encore Beach Club At
+Night here (Thomas, Nov 21 2026). LIV Nightclub and LIV Beach moved to
+Speakeasy Manager (FOOTFALL LLC) on Dec 11 2026; booking_worker does not
+call this module for them. The LIV browser helpers below stay so the old
+calendar/switcher tests still describe that UI.
 
 Flow:
-  XS Nightclub, LIV Nightclub, and LIV Beach (LIV Dayclub normalizes to
-  LIV Beach) use the worker browser path (the Add Guests UI that booked
+  XS Nightclub uses the worker browser path (the Add Guests UI that booked
   the Nov 21 2026 sign-ups such as UV-85AC15BD). The UrGuestlist API
   rejects XS adds with a bogus 1969-12-31 cutoff and does not save the
-  row; LIV is booked the same way. Other urvenue venues (Encore Beach
-  Club and Encore Beach Club At Night) try the API first
+  row. Encore Beach Club and Encore Beach Club At Night try the API first
   (https://api.urvenue.me, UrGuestlist system id 4): sign in with
   URVENUE_EMAIL / URVENUE_PASSWORD, GET guestlist/dayview, POST
   guestlist/mylist, then re-read dayview to confirm.

@@ -61,7 +61,8 @@ class PromoterWelcomeTemplateTests(unittest.TestCase):
         for part in html_emails.PROMOTER_WELCOME_PARAS:
             self.assertIn(part, text)
             self.assertIn(part, html)
-        self.assertIn("https://playmakerentertainment.com/brand/logo-email.jpg", html)
+        self.assertIn("https://amy-production-1616.up.railway.app/brand/playmaker-lettering.png", html)
+        self.assertNotIn("logo-email.jpg", html)
         self.assertIn("#D4AF37", html)
         self.assertIn("info@playmakerentertainment.com", html)
         self.assertIn("playmakerentertainment.com", html)
@@ -127,7 +128,8 @@ class PromoterWelcomeSendTests(unittest.TestCase):
                 bodies.append(payload.decode(part.get_content_charset() or "utf-8", "replace"))
         combined = "\n".join(bodies)
         self.assertIn("We’re so excited that you want to work with Playmaker Entertainment!", combined)
-        self.assertIn("logo-email.jpg", combined)
+        self.assertIn("playmaker-lettering.png", combined)
+        self.assertNotIn("logo-email.jpg", combined)
 
         # Second send to the same applicant is a no-op (dedupe store).
         g2 = FakeGmail(existing={f'to:jane.applicant@example.com subject:"{html_emails.PROMOTER_WELCOME_SUBJECT}"'})

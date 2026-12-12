@@ -308,7 +308,8 @@ def test_source_policy_manual_clubs_and_omnia_jewel_rules():
     import queue_service as q
     today = date(2026, 11, 13)  # Friday
     liv = raw(venues=["LIV"], start_date="2026-11-14", end_date="2026-11-14")
-    # Nov 21 2026: LIV, XS and Encore are booked on urvenue (no longer manual).
+    # Nov 21 2026: LIV, XS and Encore left manual. Dec 11 2026: LIV is Speakeasy;
+    # XS and Encore stay on urvenue. None of them are parked for review.
     assert q.source_policy("r", liv, today) == ""
     xs = raw(venues=["XS Nightclub"], start_date="2026-11-14", end_date="2026-11-14")
     assert q.source_policy("r", xs, today) == ""

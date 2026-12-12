@@ -134,9 +134,16 @@ def test_rendered_bodies_for_saturday_send():
          mock.patch.object(gmail_client, "get_subject", side_effect=lambda msg: by_id[msg["id"]][1]), \
          mock.patch.object(gmail_client, "already_sent", return_value=False), \
          mock.patch.object(main, "_send_branded_or_gmail",
-                           side_effect=lambda s, mid, to, subj, txt, html, **kw: sent.update({subj: txt}) or True):
+                           side_effect=lambda s, mid, to, subj, txt, html, **kw: sent.update({subj: (to, txt, html)}) or True):
         assert main.send_scottsdale_door_lists(svc, "live", now=SAT) == 2
-    af = sent["Almost Famous Guest List — Sat Nov 28"]
-    rh = sent["Riot House Guest List — Sat Nov 28"]
-    assert af.endswith("Total: 3 parties – 1 girl / 8 guys")
-    assert rh.endswith("Total: 2 parties – 4 girls / 6 guys")
+    af_to, af, af_html = sent["Almost Famous Guest List — Sat Nov 28"]
+    rh_to, rh, rh_html = sent["Riot House Guest List — Sat Nov 28"]
+    assert af_to == rh_to == "team@playmakerentertainment.com"
+    assert "jarvis" not in af_to.lower()
+    assert af.endswith("Totals: 3 parties, 9 guests (1F / 8M)")
+    assert rh.endswith("Totals: 2 parties, 10 guests (4F / 6M)")
+    assert "leo.g@example.invalid" in af and "brittany.butler@example.invalid" in af
+    assert "selamawit.gebremedhin@example.invalid" in rh
+    assert "posh" not in (af + rh).lower() and "41414654" not in af and "41412365" not in rh
+    assert af_html.count("<p") == 4 and rh_html.count("<p") == 3
+    assert "<pre" not in af_html and "<pre" not in rh_html
