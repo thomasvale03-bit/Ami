@@ -235,8 +235,8 @@ def _party_block(first_name, last_name=None, female_count=None, male_count=None,
     inner = "".join(rows)
     return (
         "        <tr><td class=\"bg-card\" bgcolor=\"#0d0d0d\" "
-        "style=\"padding:4px 20px 8px 20px;background-color:#0d0d0d;"
-        "background-image:linear-gradient(#0d0d0d,#0d0d0d);\">\n"
+        "style=\"padding:4px 20px 8px 20px;background-color:#000000;"
+        "background-image:linear-gradient(#000000,#000000);\">\n"
         "          <table role=\"presentation\" width=\"100%\" cellpadding=\"0\" "
         "cellspacing=\"0\" border=\"0\">\n"
         + inner
@@ -321,11 +321,11 @@ def _how_to_get_in_steps(steps):
         )
     return (
         """    <!-- How to get in -->
-    <tr><td bgcolor="#0d0d0d" class="px bg-card" style="background-color:#0d0d0d;background-image:linear-gradient(#0d0d0d,#0d0d0d);padding:30px 40px 0 40px;">
+    <tr><td bgcolor="#000000" class="px bg-card" style="background-color:#000000;background-image:linear-gradient(#000000,#000000);padding:30px 40px 0 40px;">
       <h2 style="margin:0 0 6px 0;font-family:'Playfair Display',Georgia,serif;font-size:24px;line-height:30px;color:#F5F5F5;font-weight:700;">How to get in</h2>
       <table role="presentation" width="60" cellpadding="0" cellspacing="0" border="0"><tr><td height="2" bgcolor="#D4AF37" style="height:2px;line-height:2px;font-size:0;">&nbsp;</td></tr></table>
     </td></tr>
-    <tr><td bgcolor="#0d0d0d" class="px bg-card" style="background-color:#0d0d0d;background-image:linear-gradient(#0d0d0d,#0d0d0d);padding:18px 40px 0 40px;">
+    <tr><td bgcolor="#000000" class="px bg-card" style="background-color:#000000;background-image:linear-gradient(#000000,#000000);padding:18px 40px 0 40px;">
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
 """
         + "\n".join(rows)
@@ -339,7 +339,7 @@ def _how_to_get_in_steps(steps):
 
 def _how_to_get_in_note(html_body):
     return f"""    <!-- How to get in -->
-    <tr><td bgcolor="#0d0d0d" class="px bg-card" style="background-color:#0d0d0d;background-image:linear-gradient(#0d0d0d,#0d0d0d);padding:30px 40px 0 40px;">
+    <tr><td bgcolor="#000000" class="px bg-card" style="background-color:#000000;background-image:linear-gradient(#000000,#000000);padding:30px 40px 0 40px;">
       <h2 style="margin:0 0 6px 0;font-family:'Playfair Display',Georgia,serif;font-size:24px;line-height:30px;color:#F5F5F5;font-weight:700;">How to get in</h2>
       <table role="presentation" width="60" cellpadding="0" cellspacing="0" border="0"><tr><td height="2" bgcolor="#D4AF37" style="height:2px;line-height:2px;font-size:0;">&nbsp;</td></tr></table>
       <p style="margin:16px 0 0 0;font-family:'Inter',Helvetica,Arial,sans-serif;font-size:15px;line-height:23px;color:#E6E6E6;">{html_body}</p>
@@ -354,7 +354,7 @@ def _before_you_go(items, heading="Before you go"):
         for i, item in enumerate(items)
     )
     return f"""    <!-- Before you go -->
-    <tr><td bgcolor="#0d0d0d" class="px bg-card" style="background-color:#0d0d0d;background-image:linear-gradient(#0d0d0d,#0d0d0d);padding:28px 40px 0 40px;">
+    <tr><td bgcolor="#000000" class="px bg-card" style="background-color:#000000;background-image:linear-gradient(#000000,#000000);padding:28px 40px 0 40px;">
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#141414;border-left:3px solid #D4AF37;border-radius:6px;">
         <tr><td style="padding:18px 22px;font-family:'Inter',Helvetica,Arial,sans-serif;font-size:14px;line-height:22px;color:#D6D6D6;">
           <p style="margin:0 0 8px 0;font-size:11px;letter-spacing:3px;text-transform:uppercase;color:#C9A84C;font-weight:700;">{_h.escape(heading)}</p>
@@ -553,7 +553,7 @@ def render_riot_house_text(first_name, nights, last_name=None, female_count=None
 
 
 _RIOT_CHECKIN = """    <!-- Riot House check-in -->
-    <tr><td bgcolor="#0d0d0d" class="px bg-card" style="background-color:#0d0d0d;background-image:linear-gradient(#0d0d0d,#0d0d0d);padding:30px 40px 0 40px;">
+    <tr><td bgcolor="#000000" class="px bg-card" style="background-color:#000000;background-image:linear-gradient(#000000,#000000);padding:30px 40px 0 40px;">
       <h2 style="margin:0 0 6px 0;font-family:'Playfair Display',Georgia,serif;font-size:24px;line-height:30px;color:#F5F5F5;font-weight:700;">How to get in</h2>
       <table role="presentation" width="60" cellpadding="0" cellspacing="0" border="0"><tr><td height="2" bgcolor="#D4AF37" style="height:2px;line-height:2px;font-size:0;">&nbsp;</td></tr></table>
       <p style="margin:16px 0 0 0;font-family:'Inter',Helvetica,Arial,sans-serif;font-size:15px;line-height:23px;color:#E6E6E6;">No app or pass needed. Just <strong style="color:#FFFFFF;">check in at the door under your name</strong>, you're on the <strong style="color:#D4AF37;">Playmaker Entertainment</strong> guest list.</p>
@@ -567,7 +567,7 @@ def render_scottsdale_venue(first_name, venue_name, nights):
     v_esc = _h.escape(venue_name.upper())
     addr = "4425 N Saddlebag Trail #101 &middot; Scottsdale, AZ 85251" if "el hefe" in venue_name.lower() else "Old Town Scottsdale, AZ"
     details = f"""    <!-- Scottsdale guestlist details -->
-    <tr><td bgcolor="#0d0d0d" class="px bg-card" style="background-color:#0d0d0d;background-image:linear-gradient(#0d0d0d,#0d0d0d);padding:26px 40px 0 40px;">
+    <tr><td bgcolor="#000000" class="px bg-card" style="background-color:#000000;background-image:linear-gradient(#000000,#000000);padding:26px 40px 0 40px;">
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#111111" style="border:3px solid #D4AF37;border-radius:10px;background-color:#111111;background-image:linear-gradient(#111111,#111111);">
         <tr><td align="center" style="padding:24px 22px;font-family:'Inter',Helvetica,Arial,sans-serif;color:#F5F5F5;font-size:15px;line-height:24px;">
           <p style="margin:0 0 2px 0;font-size:14px;letter-spacing:3px;color:#D4AF37;font-weight:800;">THOMAS VALE&rsquo;S</p>
@@ -674,14 +674,21 @@ def render_promoter_welcome():
 
 # --- Guest "on hold" status (list not open yet / access code) ---------------
 
+# Cursive lettering wordmark (Thomas Vale, Dec 12 2026). Served by this app
+# as a real HTTPS PNG: Gmail and Apple Mail strip data:image URIs.
+PLAYMAKER_LOGO_PATH = "/brand/playmaker-lettering.png"
+PLAYMAKER_LOGO_URL = "https://amy-production-1616.up.railway.app" + PLAYMAKER_LOGO_PATH
+
 HOLD_BRANDS = {
     "playmaker": {
         "name": "Playmaker Entertainment",
-        "logo": ('    <tr><td align="center" class="px" style="padding:34px 40px 10px 40px;">\n'
+        "logo": ('    <tr><td align="center" bgcolor="#000000" class="px bg-card" '
+                 'style="padding:26px 28px 2px 28px;background-color:#000000;'
+                 'background-image:linear-gradient(#000000,#000000);">\n'
                  '      <a href="https://playmakerentertainment.com" target="_blank" style="text-decoration:none;">\n'
-                 '        <img class="logo" src="https://playmakerentertainment.com/brand/logo-email.jpg" width="260" '
-                 'alt="Playmaker Entertainment" style="display:block;width:260px;max-width:100%;height:auto;border:0;'
-                 'color:#D4AF37;font-family:Georgia,serif;font-size:22px;font-weight:bold;letter-spacing:2px;">\n'
+                 '        <img class="logo" src="' + PLAYMAKER_LOGO_URL + '" width="320" height="100" '
+                 'alt="Playmaker Entertainment" style="display:block;width:320px;max-width:92%;height:auto;border:0;'
+                 'color:#FFFFFF;font-family:Georgia,\'Times New Roman\',serif;font-size:22px;font-weight:bold;">\n'
                  '      </a>\n    </td></tr>'),
         "footer": ('Questions? Email <a href="mailto:info@playmakerentertainment.com" style="color:#C9A84C;'
                    'text-decoration:none;">info@playmakerentertainment.com</a><br>\n'
@@ -690,7 +697,9 @@ HOLD_BRANDS = {
     },
     "guestlistgo": {
         "name": "GuestlistGo",
-        "logo": ('    <tr><td align="center" class="px" style="padding:34px 40px 10px 40px;">\n'
+        "logo": ('    <tr><td align="center" bgcolor="#000000" class="px bg-card" '
+                 'style="padding:34px 40px 10px 40px;background-color:#000000;'
+                 'background-image:linear-gradient(#000000,#000000);">\n'
                  '      <a href="https://guestlistgo.me" target="_blank" style="text-decoration:none;'
                  'font-family:Georgia,serif;font-size:28px;font-weight:bold;letter-spacing:2px;color:#D4AF37;">'
                  'GuestlistGo</a>\n    </td></tr>'),
