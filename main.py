@@ -10,6 +10,7 @@ Intended deployment: a scheduled job (cron / cloud scheduler) that runs this
 every few minutes. See README.md for hosting options.
 """
 import argparse
+import html
 import json
 import logging
 import os
@@ -294,11 +295,40 @@ def door_list_message_refs(service, query, cap=None, stats=None):
     return refs
 
 
+def _door_guest_identity(raw):
+    """Name and email for one door-list guest.
+
+    The address comes from a Posh webhook body or a direct confirmation /
+    website-form body (top-level ``email``, else the nested Posh fields).
+    A missing or non-address value is ``""`` so the guest is still listed.
+    """
+    raw = raw or {}
+    nested = raw.get("posh") or {}
+    raw_email = str(raw.get("email") or "").strip() or str(nested.get("email") or "").strip()
+    found = gmail_client.EMAIL_RE.search(raw_email)
+    email = found.group(0).lower() if found else ""
+    name = (raw.get("name") or "").strip()
+    if not name:
+        name = " ".join(
+            part for part in (
+                (raw.get("first_name") or "").strip(),
+                (raw.get("last_name") or "").strip(),
+            ) if part
+        )
+    if not name:
+        name = email
+    return name, email
+
+
 def collect_scottsdale_door_orders(service, venue, tonight, cutoff=None, stats=None):
-    """Unique Posh orders for `venue` on `tonight` (read-only; sends nothing).
+    """Unique orders for `venue` on `tonight` (read-only; sends nothing).
 
     Signups that arrived after `cutoff` (the 7:43 PM send) are never added.
-    Orders are deduped by Posh order number (else guest email + date)."""
+    Orders are deduped by Posh order number (else guest email + date).
+    Each order keeps the guest email from the Posh webhook or direct
+    confirmation / form email. An order with no address is still included,
+    with ``email`` set to ``""``.
+    """
     q_term = '"Riot House" OR "riothouse"' if venue == "Riot House" else '"Almost Famous"'
     refs = door_list_message_refs(service, scottsdale_door_list_query(q_term), stats=stats)
     cutoff_ms = int(cutoff.timestamp() * 1000) if cutoff is not None else None
@@ -328,8 +358,7 @@ def collect_scottsdale_door_orders(service, venue, tonight, cutoff=None, stats=N
         if stats is not None:
             stats["matching_emails"] = stats.get("matching_emails", 0) + 1
         order_no = ((raw.get("posh") or {}).get("order_number") or "").strip()
-        guest_email = (raw.get("email") or "").strip().lower()
-        guest_name = (raw.get("name") or "").strip() or guest_email
+        guest_name, guest_email = _door_guest_identity(raw)
         dedupe_key = order_no or f"{guest_email}:{sd}"
         if dedupe_key in seen_keys:
             continue
@@ -360,7 +389,7 @@ def collect_scottsdale_door_orders(service, venue, tonight, cutoff=None, stats=N
     for raw in _queue_door_signups(venue, tonight, cutoff):
         sd = (raw.get("start_date") or "").strip()
         order_no = ((raw.get("posh") or {}).get("order_number") or "").strip()
-        guest_email = (raw.get("email") or "").strip().lower()
+        guest_name, guest_email = _door_guest_identity(raw)
         dedupe_key = order_no or f"{guest_email}:{sd}"
         if dedupe_key in seen_keys:
             continue
@@ -369,7 +398,7 @@ def collect_scottsdale_door_orders(service, venue, tonight, cutoff=None, stats=N
         if stats is not None:
             stats["from_queue"] = stats.get("from_queue", 0) + 1
         orders.append({
-            "name": (raw.get("name") or "").strip() or guest_email,
+            "name": guest_name,
             "email": guest_email,
             "women": w,
             "men": m,
@@ -457,6 +486,60 @@ def scottsdale_door_list_preview(service, night):
     return out
 
 
+def _count_phrase(n, singular, plural):
+    n = _int_or_zero(n)
+    return f"{n} {singular if n == 1 else plural}"
+
+
+def _fm_counts(women, men):
+    return f"{_int_or_zero(women)}F / {_int_or_zero(men)}M"
+
+
+def format_scottsdale_door_list(orders):
+    """Plain text and HTML for a Riot House / Almost Famous door list.
+
+    Each guest is one line: ``Name — email — 3F / 1M``. A guest with no
+    email omits that field (``Name — 3F / 1M``). The last line is the
+    totals. HTML uses one ``<p>`` per guest and one for the totals so
+    mobile clients do not collapse the list into a single paragraph.
+    Posh order numbers, promoter/source tags, and confirmation notes are
+    not included.
+    """
+    lines = []
+    tot_w = tot_m = 0
+    for order in orders or []:
+        women, men = _int_or_zero(order.get("women")), _int_or_zero(order.get("men"))
+        tot_w += women
+        tot_m += men
+        name = (order.get("name") or "").strip()
+        email = (order.get("email") or "").strip()
+        if not name:
+            name = email or "Guest"
+        parts = [name]
+        if email and email.lower() != name.lower():
+            parts.append(email)
+        parts.append(_fm_counts(women, men))
+        lines.append(" \u2014 ".join(parts))
+    guests = tot_w + tot_m
+    totals = (
+        f"Totals: {_count_phrase(len(orders or []), 'party', 'parties')}, "
+        f"{_count_phrase(guests, 'guest', 'guests')} ({_fm_counts(tot_w, tot_m)})"
+    )
+    text = "\n".join([*lines, totals])
+    line_style = (
+        "margin:0 0 12px 0;padding:0;font-family:Helvetica,Arial,sans-serif;"
+        "font-size:16px;line-height:24px;display:block;"
+    )
+    total_style = (
+        "margin:4px 0 0 0;padding:0;font-family:Helvetica,Arial,sans-serif;"
+        "font-size:16px;line-height:24px;display:block;"
+    )
+    paragraphs = [f'<p style="{line_style}">{html.escape(line)}</p>' for line in lines]
+    paragraphs.append(f'<p style="{total_style}">{html.escape(totals)}</p>')
+    html_body = "<html><body>\n" + "\n".join(paragraphs) + "\n</body></html>"
+    return text, html_body
+
+
 def send_scottsdale_door_lists(service, mode, now=None):
     """On Friday and Saturday evenings at/after 7:43 PM America/Phoenix, send
     tonight's Riot House and Almost Famous guest-list rundown emails to
@@ -468,12 +551,8 @@ def send_scottsdale_door_lists(service, mode, now=None):
         return 0
     tonight = now.date()
     day_short = f"{tonight.strftime('%a %b')} {tonight.day}"
-    day_long = f"{tonight.strftime('%a, %b')} {tonight.day}, {tonight.year}"
 
     sent_count = 0
-    def _count_label(n, singular, plural):
-        return f"{n} {singular}" if n == 1 else f"{n} {plural}"
-
     for venue in ("Riot House", "Almost Famous"):
         subject = f"{venue} Guest List — {day_short}"
         dedupe_q = f'to:{rules.PLAYMAKER_EMAIL} subject:"{subject}" newer_than:2d'
@@ -481,31 +560,7 @@ def send_scottsdale_door_lists(service, mode, now=None):
             continue
 
         orders = collect_scottsdale_door_orders(service, venue, tonight, cutoff=now)
-        heading = f"{venue} – {tonight.strftime('%a')} {tonight.month}/{tonight.day}"
-        if orders:
-            lines = []
-            tot_w = sum(o["women"] for o in orders)
-            tot_m = sum(o["men"] for o in orders)
-            for o in orders:
-                party = o["women"] + o["men"]
-                lines.append(
-                    f"{o['name']} – {party} "
-                    f"({_count_label(o['women'], 'girl', 'girls')} / "
-                    f"{_count_label(o['men'], 'guy', 'guys')})"
-                    + (f" – via {o['promoter']}" if o.get("promoter") and o.get("promoter") != "Playmaker" else "")
-                )
-            text = (
-                heading
-                + "\n"
-                + "\n".join(lines)
-                + "\n"
-                + f"Total: {_count_label(len(orders), 'party', 'parties')} – "
-                f"{_count_label(tot_w, 'girl', 'girls')} / "
-                f"{_count_label(tot_m, 'guy', 'guys')}"
-            )
-        else:
-            text = f"{heading}\nTotal: 0 parties – 0 girls / 0 guys"
-        html = f'<html><body><pre style="font-family:inherit;white-space:pre-wrap">{text}</pre></body></html>'
+        text, html_body = format_scottsdale_door_list(orders)
         if mode == "dry-run":
             log.info("[dry run] would send %s:\n%s", subject, text)
             continue
@@ -515,7 +570,7 @@ def send_scottsdale_door_lists(service, mode, now=None):
             rules.PLAYMAKER_EMAIL,
             subject,
             text,
-            html,
+            html_body,
             dedupe_query=dedupe_q,
         ):
             log.info("Sent Scottsdale door list: %s", subject)
