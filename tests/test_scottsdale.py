@@ -197,19 +197,19 @@ class HandleMessageTests(unittest.TestCase):
         svc.users().messages().list().execute.return_value = {"messages": []}
         friday_evening = __import__("datetime").datetime(2026, 10, 23, 19, 45, tzinfo=main.PHOENIX)
         with mock.patch.object(gmail_client, "already_sent", return_value=False),              mock.patch.object(main, "_send_branded_or_gmail",
-                               side_effect=lambda s, mid, to, subj, txt, html, **kw: sent.append((to, subj, txt)) or True):
+                               side_effect=lambda s, mid, to, subj, txt, html, **kw: sent.append((to, subj, txt, html)) or True):
             count = main.send_scottsdale_door_lists(svc, "live", now=friday_evening)
         self.assertEqual(count, 2)
+        self.assertEqual(sent[0][0], "team@playmakerentertainment.com")
+        self.assertNotIn("jarvis", sent[0][0].lower())
         self.assertEqual(sent[0][1], "Riot House Guest List — Fri Oct 23")
         self.assertEqual(sent[1][1], "Almost Famous Guest List — Fri Oct 23")
-        self.assertEqual(
-            sent[0][2],
-            "Riot House – Fri 10/23\nTotal: 0 parties – 0 girls / 0 guys",
-        )
-        self.assertEqual(
-            sent[1][2],
-            "Almost Famous – Fri 10/23\nTotal: 0 parties – 0 girls / 0 guys",
-        )
+        empty = "Totals: 0 parties, 0 guests (0F / 0M)"
+        self.assertEqual(sent[0][2], empty)
+        self.assertEqual(sent[1][2], empty)
+        self.assertEqual(sent[0][3].count("<p"), 1)
+        self.assertIn(empty, sent[0][3])
+        self.assertNotIn("<pre", sent[0][3])
 
     def test_door_list_query_includes_sent_webhooks(self):
         q = main.scottsdale_door_list_query('"Almost Famous"')
@@ -263,30 +263,39 @@ class HandleMessageTests(unittest.TestCase):
              mock.patch.object(gmail_client, "get_plain_text_body", side_effect=get_body), \
              mock.patch.object(gmail_client, "get_subject", side_effect=get_subject), \
              mock.patch.object(main, "_send_branded_or_gmail",
-                               side_effect=lambda s, mid, to, subj, txt, html, **kw: sent.append((to, subj, txt)) or True):
+                               side_effect=lambda s, mid, to, subj, txt, html, **kw: sent.append((to, subj, txt, html)) or True):
             count = main.send_scottsdale_door_lists(svc, "live", now=friday_evening)
 
         self.assertEqual(count, 2)
         self.assertTrue(any('subject:"NEW POSH SIGNUP"' in q for q in queries))
+        self.assertEqual(sent[0][0], rules.PLAYMAKER_EMAIL)
+        self.assertNotIn("jarvis", sent[0][0].lower())
         self.assertEqual(sent[0][1], "Riot House Guest List — Fri Nov 13")
-        self.assertEqual(
-            sent[0][2],
-            "Riot House – Fri 11/13\nTotal: 0 parties – 0 girls / 0 guys",
-        )
+        self.assertEqual(sent[0][2], "Totals: 0 parties, 0 guests (0F / 0M)")
         self.assertEqual(sent[1][1], "Almost Famous Guest List — Fri Nov 13")
-        af = sent[1][2]
+        af, af_html = sent[1][2], sent[1][3]
         self.assertEqual(
             af,
-            "Almost Famous – Fri 11/13\n"
-            "Wajhee Amer – 2 (1 girl / 1 guy)\n"
-            "Total: 1 party – 1 girl / 1 guy",
+            "Wajhee Amer \u2014 wajhee.amer.24@gmail.com \u2014 1F / 1M\n"
+            "Totals: 1 party, 2 guests (1F / 1M)",
         )
         self.assertEqual(af.count("Wajhee Amer"), 1)
+        self.assertIn("wajhee.amer.24@gmail.com", af)
         self.assertNotIn("#40722378", af)
-        self.assertNotIn("wajhee.amer.24@gmail.com", af)
+        self.assertNotIn("40722378", af)
+        self.assertNotIn("posh", af.lower())
+        self.assertNotIn("via ", af.lower())
         self.assertNotIn("Female Admission", af)
         self.assertNotIn("10:00 PM", af)
         self.assertNotIn("Playmaker Entertainment", af)
+        self.assertNotIn("confirmation", af.lower())
+        self.assertNotIn("transfer", af.lower())
+        paras = [p for p in af_html.split("</p>") if "<p" in p]
+        self.assertEqual(len(paras), 2)
+        self.assertIn("Wajhee Amer", paras[0])
+        self.assertIn("wajhee.amer.24@gmail.com", paras[0])
+        self.assertIn("Totals: 1 party, 2 guests (1F / 1M)", paras[1])
+        self.assertNotIn("<pre", af_html)
 
 
 class DoorShowBannerTests(unittest.TestCase):

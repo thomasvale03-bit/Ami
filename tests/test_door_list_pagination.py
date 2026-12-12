@@ -96,15 +96,29 @@ def test_live_send_uses_every_page_and_never_resends():
     svc = FakeGmail({"Riot House": riot_mail(201)})
     sent = []
     send = mock.patch.object(main, "_send_branded_or_gmail",
-                             side_effect=lambda s, mid, to, subj, txt, html, **kw: sent.append((to, subj, txt)) or True)
+                             side_effect=lambda s, mid, to, subj, txt, html, **kw: sent.append((to, subj, txt, html)) or True)
     with mock.patch.object(gmail_client, "already_sent", return_value=False), send:
         assert run(svc, lambda: main.send_scottsdale_door_lists(svc, "live", now=SAT)) == 2
-    riot = sent[0][2]
-    assert riot.startswith("Riot House – Sat 11/14\n")
-    assert "Total: 201 parties – 201 girls / 0 guys" in riot
+    to, subj, riot, html = sent[0]
+    assert to == "team@playmakerentertainment.com" and "jarvis" not in to.lower()
+    assert subj == "Riot House Guest List — Sat Nov 14"
+    assert riot.startswith("Guest 200 — guest.200@example.invalid — 1F / 0M\n")
+    assert riot.endswith("Totals: 201 parties, 201 guests (201F / 0M)")
+    assert "\n" in riot and "<p" not in riot and "<br" not in riot.lower()
     # All unique orders from every Gmail page are in the body, deduped (no order #s).
     assert riot.count("Guest 200") == 1 and riot.count("Guest 0") == 1
+    assert "guest.0@example.invalid" in riot and "guest.200@example.invalid" in riot
     assert "#40900200" not in riot and "#40900000" not in riot
+    assert "40900200" not in riot and "40900000" not in riot
+    assert "posh" not in riot.lower() and "via " not in riot.lower()
+    assert "girl" not in riot.lower() and "guy" not in riot.lower()
+    paras = [p for p in html.split("</p>") if "<p" in p]
+    assert len(paras) == 202  # 201 guests + totals, each its own paragraph
+    assert all(paras[i].count("@") == 1 for i in range(201))
+    assert "Totals: 201 parties, 201 guests (201F / 0M)" in paras[-1]
+    assert "<pre" not in html.lower()
+    assert sent[1][2] == "Totals: 0 parties, 0 guests (0F / 0M)"
+    assert sent[1][3].count("<p") == 1
     # Already sent tonight: no second send, no search, even with new signups.
     svc2 = FakeGmail({"Riot House": riot_mail(205)})
     sent.clear()
