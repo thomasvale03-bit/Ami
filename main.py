@@ -157,14 +157,26 @@ def handle_scottsdale_request(service, message_id, raw, dry_run):
         return None
     if is_guestlistgo(raw):
         log.info("%s: GuestlistGo Scottsdale sign-up; Playmaker confirmation skipped", message_id)
+        _close_stuck_email_only(message_id, confirmed=False)
         return gmail_client.PROCESSED_LABEL
 
     order_id = (raw.get("posh") or {}).get("order_number") or ""
     if _posh_order_already_confirmed(service, order_id, message_id):
         log.info("%s: Posh order %s already confirmed; not sending again", message_id, order_id)
+        # A crash after the guest email used to leave status=queued, done_at
+        # null. The retry saw the Sent copy and returned here, so the row
+        # stayed open and froze /queue/claim. Close it now that we know the
+        # confirmation went out.
+        _close_stuck_email_only(message_id, confirmed=True)
         return gmail_client.PROCESSED_LABEL
 
-    _track(message_id, name=full_name, email=email, venue=canonical, dates=nights, order_id=order_id)
+    # Do not job_tracker.record() yet. The default row is status=queued,
+    # done_at null, not queue_owned — legacy_backlog treats that as
+    # review_required and POST /queue/claim 409s every Vegas job until a
+    # person reviews it. Dec 12 2026: Almost Famous order 300423248
+    # (Kadiance Olson) did exactly that. The ledger row is written once,
+    # after the send, already email-only.
+    amyi.mark_job()
 
     # Order # is on the text part only, for dedupe; the HTML template is unchanged.
     guest_text = text if not order_id else f"{text.rstrip()}\n\nPosh order: {order_id}"
@@ -194,6 +206,9 @@ def handle_scottsdale_request(service, message_id, raw, dry_run):
                  f"({', '.join(nights)}) did not send.")
         log.warning("%s: %s", message_id, issue)
         _notify_exception(f"{message_id}:send-failed", raw, issue, track=False)
+        _finish_email_only_ledger(
+            message_id, ok=False, name=full_name, email=email, venue=canonical,
+            dates=nights, order_id=order_id)
 
     # Team summary always goes out (Riot House / Almost Famous Posh orders included).
     date_lbl = nights[0] if len(nights) == 1 else f"{nights[0]} to {nights[-1]}"
@@ -229,7 +244,9 @@ def handle_scottsdale_request(service, message_id, raw, dry_run):
         log.exception("%s: Scottsdale team summary send failed", message_id)
     if not sent_ok:
         return gmail_client.EXCEPTION_LABEL
-    job_tracker.mark_done(message_id)
+    _finish_email_only_ledger(
+        message_id, ok=True, name=full_name, email=email, venue=canonical,
+        dates=nights, order_id=order_id)
     return gmail_client.PROCESSED_LABEL
 
 
@@ -1203,9 +1220,68 @@ def _party(raw):
         return ""
 
 
+def _finish_email_only_ledger(ref, *, ok, name="", email="", venue="", dates=(), order_id=""):
+    """Record a Scottsdale signup without opening a legacy Vegas job.
+
+    Success is status done. A failed confirmation is send_failed and
+    email_only, never status queued. That queued shape is what
+    legacy_backlog() used to mark review_required. The failure is already
+    alerted; the Vegas watchdog does not refire a door-list send.
+    """
+    now = time.time()
+    existing = job_tracker.get(ref)
+    if existing and existing.get("queue_owned"):
+        return existing
+    if existing and not ok and (existing.get("done_at") or existing.get("status") == "done"):
+        return existing
+    status = "done" if ok else "send_failed"
+    if existing is None:
+        done_at = now if ok else None
+        return job_tracker.record(
+            ref, order_id=order_id, guest=name, email=email, venue=venue, dates=dates,
+            now=now, email_only=True, status=status, done_at=done_at)
+    fields = {"email_only": True, "status": status}
+    if ok:
+        fields["done_at"] = existing.get("done_at") or now
+    return job_tracker.update(ref, **fields)
+
+
+def _close_stuck_email_only(ref, *, confirmed):
+    """Close an open Scottsdale ledger row left by an interrupted attempt.
+
+    confirmed=True: the guest email is already in Sent, so the row is done.
+    confirmed=False: this notice was already labeled, but that label can be
+    an exception. Drop status queued without inventing a confirmation.
+    Vegas rows are left untouched.
+    """
+    row = job_tracker.get(ref)
+    if not row or row.get("queue_owned") or row.get("done_at") or row.get("status") == "done":
+        return row
+    venue = row.get("venue") or ""
+    if not rules.only_scottsdale(venue):
+        # A bare email_only flag with no venue is not a Vegas booking. A flag
+        # on a named Vegas (or mixed) venue stays in the review gate.
+        if not (row.get("email_only") and not str(venue).strip()):
+            return row
+    if confirmed:
+        return job_tracker.update(ref, email_only=True, status="done", done_at=time.time())
+    if row.get("status") == "queued":
+        return job_tracker.update(ref, email_only=True, status="email_only")
+    return row
+
+
 def _track(ref, name="", email="", venue="", dates=(), order_id=""):
-    """Mark this message as having a job and record it in the job ledger."""
+    """Mark this message as having a job and record it in the job ledger.
+
+    A pure Scottsdale venue is a door-list confirmation, not a Vegas booking.
+    Recording it as the default status=queued row makes /queue/claim refuse
+    every worker pickup until someone reviews the legacy backlog.
+    """
     amyi.mark_job()
+    if rules.only_scottsdale(venue):
+        return job_tracker.record(
+            ref, order_id=order_id, guest=name, email=email, venue=venue, dates=dates,
+            email_only=True, status="email_only")
     return job_tracker.record(ref, order_id=order_id, guest=name, email=email,
                               venue=venue, dates=dates)
 
@@ -1345,11 +1421,13 @@ def _handle_message(service, message_id, dry_run, labels, allowlist=None):
             order = (raw.get("posh") or {}).get("order_number")
             if gmail_client.posh_order_already_handled(service, order, message_id):
                 log.info("%s: POSH order %s was already processed; not confirming it again", message_id, order)
+                _close_stuck_email_only(message_id, confirmed=False)
                 return gmail_client.PROCESSED_LABEL
         if raw.get("form_ref") and raw.get("source") != "Posh":
             if (raw["form_ref"] in _WEBSITE_REFS_SEEN
                     or (not dry_run and gmail_client.website_ref_already_handled(service, raw["form_ref"], message_id))):
                 log.info("%s: website submission %s was already processed; not confirming it again", message_id, raw["form_ref"])
+                _close_stuck_email_only(message_id, confirmed=False)
                 return gmail_client.PROCESSED_LABEL
             _WEBSITE_REFS_SEEN.add(raw["form_ref"])
         log.info("%s: Scottsdale venue %s; sending Scottsdale confirmation (no TAO Vegas)", message_id, raw.get("venues"))

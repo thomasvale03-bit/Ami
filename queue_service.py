@@ -192,9 +192,14 @@ def enqueue(ref, raw):
         # Preserve the existing ledger row verbatim and expose its review path.
         return store().enqueue(ref, raw, now, reason)
     row = store().enqueue(ref, raw, now, reason)
+    # queue_owned goes into the first ledger write. A crash between record()
+    # and a later update used to leave status=queued with no queue_owned, and
+    # that single row 409s every /queue/claim.
+    status = 'queue:' + row['state']
     job_tracker.record(ref, guest=raw.get('name', ''), email=raw.get('email', ''),
-                       venue=raw.get('venues', []), dates=[raw.get('start_date', '')])
-    job_tracker.update(ref, queue_owned=True, status='queue:' + row['state'])
+                       venue=raw.get('venues', []), dates=[raw.get('start_date', '')],
+                       queue_owned=True, status=status)
+    job_tracker.update(ref, queue_owned=True, status=status)
     return row
 
 
@@ -571,9 +576,11 @@ def handle(method, url, headers, payload, *, s=None, now=None):
                                     payload.get('venue'), payload.get('date'))
             import job_tracker
             raw = row['raw']
+            status = 'queue:' + row['state']
             job_tracker.record(row['ref'], guest=raw.get('name', ''), email=raw.get('email', ''),
-                               venue=raw.get('venues', []), dates=[raw.get('start_date', '')])
-            job_tracker.update(row['ref'], queue_owned=True, status='queue:' + row['state'])
+                               venue=raw.get('venues', []), dates=[raw.get('start_date', '')],
+                               queue_owned=True, status=status)
+            job_tracker.update(row['ref'], queue_owned=True, status=status)
             return 200, row
         if method == 'POST' and path.startswith('/queue/owner-correct/'):
             if not isinstance(payload, dict):
@@ -654,8 +661,34 @@ def retry_intake(intake, *, s=None, now=None):
             s.finish_intake(receipt['key'], False, now)
 
 
+def email_only_ledger_row(row):
+    """True when a ledger row is a Scottsdale door-list signup, not a Vegas booking.
+
+    Almost Famous, Riot House, El Hefe, Cake, and Maya have no TAO/Speakeasy
+    job. They must not set review_required. A known Vegas venue is never
+    exempt, including when email_only was set by mistake, so an unreviewed
+    OMNIA, Hakkasan, Drai's, ZOUK, or Ghostbar row still blocks sole-queue pickup.
+    """
+    if not isinstance(row, dict) or row.get('queue_owned'):
+        return False
+    from config import rules
+    parts = [p.strip() for p in str(row.get('venue') or '').split(',') if p.strip()]
+    if any(rules.is_known_vegas_venue(rules.normalize_venue_name(p)) for p in parts):
+        return False
+    if rules.only_scottsdale(row.get('venue')):
+        return True
+    # A flag with no venue is a door-list marker, not an unnamed Vegas job.
+    # A flag on any named non-Scottsdale venue still needs review.
+    return bool(row.get('email_only')) and not parts
+
+
 def legacy_backlog(s):
-    """Read-only projection, never imports legacy rows into runnable jobs."""
+    """Read-only projection, never imports legacy rows into runnable jobs.
+
+    review_required is an unfinished Vegas booking that the queue does not
+    own. Scottsdale door-list rows are visible here and are not that backlog:
+    one of them must not 409 every /queue/claim.
+    """
     import hashlib
     import json
     import job_tracker
@@ -667,13 +700,15 @@ def legacy_backlog(s):
         fingerprint = hashlib.sha256(json.dumps(row, sort_keys=True, default=str).encode()).hexdigest()
         completed = bool(row.get('done_at')) or row.get('status') == 'done'
         held = ref.split(':')[0] in HELD_REFS
+        email_only = email_only_ledger_row(row) and not held
         classification = ('completed_do_not_rebook' if completed else 'held' if held
+                          else 'email_only' if email_only
                           else 'pending_event_review' if row.get('status') == 'pending_event' else 'review_needed')
         review = reviews.get(ref)
         reviewed = bool(review and review['fingerprint'] == fingerprint)
         out.append({'ref': ref, 'classification': classification, 'legacy': row,
                     'fingerprint': fingerprint, 'review': review if reviewed else None,
-                    'review_required': not completed and not reviewed})
+                    'review_required': not completed and not reviewed and not email_only})
     return out
 
 
