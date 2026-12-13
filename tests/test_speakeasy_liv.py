@@ -572,6 +572,8 @@ class GridPage:
 
 KNOLL_ROW = "Knolldoll / Upcoming / Sun, Dec 13, 2026 / 10:30 PM PST / LIV Las Vegas"
 EARLY_ROW = "Other Night / Upcoming / Sun, Dec 6, 2026 / 10:30 PM PST / LIV Las Vegas"
+MON_ROW = "Monday Dark / Upcoming / Mon, Dec 14, 2026 / 10:30 PM PST / LIV Las Vegas"
+THU_ROW = "Thursday Dark / Upcoming / Thu, Dec 17, 2026 / 10:30 PM PST / LIV Las Vegas"
 
 
 def test_grid_row_without_eve_code_opens_event_detail_then_guest_list():
@@ -598,6 +600,251 @@ def test_event_list_pages_forward_to_a_later_date():
     assert page.next_clicks == 1
     assert any(card["name"] == "Knolldoll" and card["date"] == "2026-12-13" for card in cards)
     assert all(not card["code"] for card in cards)
+
+
+class _HarvestOpener:
+    def __init__(self, row):
+        self.row = row
+
+    def click(self):
+        self.row.page.clicks.append(self.row.index)
+
+
+class _HarvestButtons:
+    def __init__(self, row):
+        self.row = row
+
+    def count(self):
+        return 1
+
+    def nth(self, index):
+        return _HarvestOpener(self.row)
+
+
+class _HarvestRow:
+    def __init__(self, page, index):
+        self.page, self.index = page, index
+
+    @property
+    def text(self):
+        return self.page.texts[self.index]
+
+    def inner_text(self):
+        self.page.inner_calls.append(self.index)
+        if self.index in self.page.inner_errors:
+            raise RuntimeError("inner_text failed")
+        return self.text
+
+    def locator(self, sel):
+        if "button" in str(sel):
+            return _HarvestButtons(self)
+        return _Miss()
+
+    def scroll_into_view_if_needed(self):
+        self.page.scrolls += 1
+
+
+class _PlainRows:
+    """Grid locator with no evaluate_all, same as the older page mocks."""
+
+    def __init__(self, page):
+        self.page = page
+
+    def count(self):
+        return len(self.page.texts)
+
+    def nth(self, index):
+        return _HarvestRow(self.page, index)
+
+
+class _EvalRows(_PlainRows):
+    def evaluate_all(self, script):
+        self.page.scripts.append(script)
+        if self.page.eval_mode == "raise":
+            raise RuntimeError("evaluate_all failed")
+        if self.page.eval_mode == "short":
+            return self.page.texts[:1]
+        return list(self.page.texts)
+
+
+class _HarvestLinks:
+    def __init__(self, links):
+        self.links = links
+
+    def count(self):
+        return len(self.links)
+
+    def nth(self, index):
+        return self.links[index]
+
+
+class _HarvestLink:
+    def __init__(self, href, text):
+        self.href, self.text = href, text
+
+    def get_attribute(self, name):
+        return self.href if name == "href" else ""
+
+    def inner_text(self):
+        return self.text
+
+
+class HarvestPage:
+    """Event Manager list with a record of CDP calls.
+
+    eval_mode: "batch" (one evaluate_all), "raise", "short" (wrong length),
+    or "missing" (no evaluate_all, per-row inner_text).
+    """
+
+    def __init__(self, texts, eval_mode="batch", links=()):
+        self.texts = list(texts)
+        self.eval_mode = eval_mode
+        self.links = [_HarvestLink(href, text) for href, text in links]
+        self.scripts = []
+        self.inner_calls = []
+        self.inner_errors = set()
+        self.gotos = []
+        self.clicks = []
+        self.scrolls = 0
+        self.url = "https://manager.spkeasy.com/event-manager?tab=active"
+
+    def locator(self, sel):
+        sel = str(sel)
+        if "div.grid" in sel:
+            if self.eval_mode == "missing":
+                return _PlainRows(self)
+            return _EvalRows(self)
+        if "event-detail" in sel:
+            return _HarvestLinks(self.links)
+        return _Miss()
+
+    def get_by_role(self, role, name=None):
+        return _Miss()
+
+    def get_by_placeholder(self, pattern):
+        return _Miss()
+
+    def get_by_text(self, pattern):
+        return _Miss()
+
+    def wait_for_timeout(self, ms):
+        pass
+
+    def goto(self, url, wait_until=None):
+        self.gotos.append(url)
+        self.url = url
+
+
+def _spy_opener(monkeypatch):
+    opened = []
+    real = speakeasy._row_opener
+
+    def spy(row):
+        opened.append(row)
+        return real(row)
+
+    monkeypatch.setattr(speakeasy, "_row_opener", spy)
+    return opened
+
+
+def test_harvest_rows_reads_every_row_in_one_evaluate_all(monkeypatch):
+    opened = _spy_opener(monkeypatch)
+    page = HarvestPage([MON_ROW, KNOLL_ROW, THU_ROW])
+    cards = speakeasy.collect_cards(page, "2026-12-13")
+    assert speakeasy._ROW_TEXT_JS == "els => els.map(e => e.innerText || '')"
+    assert page.scripts == [speakeasy._ROW_TEXT_JS]
+    assert page.inner_calls == []
+    assert [card["name"] for card in cards] == ["Monday Dark", "Knolldoll", "Thursday Dark"]
+    assert [row.index for row in opened] == [1]
+    assert cards[1]["opener"] is not None
+    assert cards[0]["opener"] is None and cards[2]["opener"] is None
+    assert cards[1]["date"] == "2026-12-13"
+
+
+def test_harvest_rows_falls_back_to_inner_text_when_evaluate_all_raises(monkeypatch):
+    opened = _spy_opener(monkeypatch)
+    page = HarvestPage([MON_ROW, KNOLL_ROW], eval_mode="raise")
+    cards = speakeasy._harvest_rows(page, set(), "2026-12-13")
+    assert page.scripts == [speakeasy._ROW_TEXT_JS]
+    assert page.inner_calls == [0, 1]
+    assert [row.index for row in opened] == [1]
+    assert [card["name"] for card in cards] == ["Monday Dark", "Knolldoll"]
+    assert cards[1]["date"] == "2026-12-13" and cards[0]["opener"] is None
+
+
+def test_harvest_rows_falls_back_to_inner_text_when_evaluate_all_is_missing(monkeypatch):
+    opened = _spy_opener(monkeypatch)
+    page = HarvestPage([MON_ROW, KNOLL_ROW], eval_mode="missing")
+    assert not hasattr(page.locator("div.grid"), "evaluate_all")
+    cards = speakeasy._harvest_rows(page, set(), "2026-12-13")
+    assert page.scripts == []
+    assert page.inner_calls == [0, 1]
+    assert [row.index for row in opened] == [1]
+    assert [card["name"] for card in cards] == ["Monday Dark", "Knolldoll"]
+
+
+def test_harvest_rows_falls_back_when_evaluate_all_length_does_not_match():
+    """A short batch would attach the wrong opener. Read each row instead."""
+    page = HarvestPage([MON_ROW, KNOLL_ROW], eval_mode="short")
+    cards = speakeasy._harvest_rows(page, set(), "2026-12-13")
+    assert page.scripts == [speakeasy._ROW_TEXT_JS]
+    assert page.inner_calls == [0, 1]
+    assert [card["date"] for card in cards] == ["2026-12-14", "2026-12-13"]
+    assert cards[0]["opener"] is None and cards[1]["opener"] is not None
+
+
+def test_harvest_rows_skips_a_row_whose_inner_text_raises():
+    page = HarvestPage([MON_ROW, KNOLL_ROW], eval_mode="missing")
+    page.inner_errors.add(0)
+    cards = speakeasy._harvest_rows(page, set(), "2026-12-13")
+    assert page.inner_calls == [0, 1]
+    assert [card["name"] for card in cards] == ["Knolldoll"]
+    assert cards[0]["opener"] is not None
+
+
+def test_harvest_rows_opens_every_row_when_night_is_not_given(monkeypatch):
+    opened = _spy_opener(monkeypatch)
+    page = HarvestPage([MON_ROW, KNOLL_ROW])
+    cards = speakeasy._harvest_rows(page, set())
+    assert [row.index for row in opened] == [0, 1]
+    assert all(card["opener"] is not None for card in cards)
+
+
+def test_harvest_rows_still_reads_anchor_links_when_the_grid_is_empty():
+    href = "/event-detail/EVE-48QCDT?isMode=View"
+    page = HarvestPage([], links=[(href, KNOLL_ROW)])
+    cards = speakeasy._harvest_rows(page, set(), "2026-12-13")
+    assert page.scripts == [] and page.inner_calls == []
+    assert len(cards) == 1
+    assert cards[0]["code"] == "EVE-48QCDT" and cards[0]["date"] == "2026-12-13"
+    assert "opener" not in cards[0]
+    assert cards[0]["url"].endswith(href)
+
+
+def test_load_events_scans_only_the_active_list(monkeypatch):
+    """Closed LIV nights used to re-scan past/closed/completed, which re-render Active."""
+    monkeypatch.delenv("SPEAKEASY_EVENT_MANAGER_URL", raising=False)
+    opened = _spy_opener(monkeypatch)
+    missing = HarvestPage([MON_ROW, THU_ROW])
+    found = speakeasy.load_events(missing, date(2026, 12, 19), "LIV Nightclub")
+    active = speakeasy.event_manager_url("active")
+    assert missing.gotos == [active]
+    assert len(missing.scripts) == 1
+    assert opened == []
+    for tab in speakeasy.OTHER_EVENT_TABS:
+        assert speakeasy.event_manager_url(tab) not in missing.gotos
+    assert found and all(card["tab"] == "active" for card in found)
+    with pytest.raises(speakeasy.NotPosted):
+        speakeasy.choose_event(found, "LIV Nightclub", date(2026, 12, 19))
+
+    posted = HarvestPage([THU_ROW, KNOLL_ROW, MON_ROW])
+    found = speakeasy.load_events(posted, date(2026, 12, 13), "LIV Nightclub")
+    assert posted.gotos == [active]
+    assert len(posted.scripts) == 1
+    for tab in speakeasy.OTHER_EVENT_TABS:
+        assert speakeasy.event_manager_url(tab) not in posted.gotos
+    assert speakeasy.choose_event(found, "LIV Nightclub", date(2026, 12, 13))["name"] == "Knolldoll"
+    assert [row.index for row in opened] == [1]
 
 
 def test_party_size_sets_men_and_women_and_checks_total():
