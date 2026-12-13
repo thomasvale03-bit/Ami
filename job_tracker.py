@@ -51,8 +51,15 @@ def _dates(dates):
     return sorted({str(d).strip() for d in (dates or []) if d and str(d).strip()})
 
 
-def record(ref, order_id="", guest="", email="", venue="", dates=(), now=None):
-    """Create (or return the existing) row for ref. Never raises."""
+def record(ref, order_id="", guest="", email="", venue="", dates=(), now=None, *,
+           queue_owned=False, status=None, done_at=None, email_only=False):
+    """Create (or return the existing) row for ref. Never raises.
+
+    queue_owned / email_only / status / done_at are written on the first save
+    only. A later record() of the same ref does not change the row. Callers
+    that must not leave a status=queued gap (queue pickup, Scottsdale
+    confirmations) pass those fields here instead of a follow-up update.
+    """
     if not ref:
         return None
     try:
@@ -65,10 +72,14 @@ def record(ref, order_id="", guest="", email="", venue="", dates=(), now=None):
                 row = {"ref": ref, "order_id": str(order_id or ""), "guest": guest or "",
                        "email": email or "", "venue": venue or "", "dates": _dates(dates),
                        "queued_at": now if now is not None else time.time(), "webhook_status": None,
-                       "attempts": 0, "failures": 0, "done_at": None, "status": "queued"}
+                       "attempts": 0, "failures": 0, "done_at": done_at, "status": status or "queued"}
+                if queue_owned:
+                    row["queue_owned"] = True
+                if email_only:
+                    row["email_only"] = True
                 rows[ref] = row
                 _save(rows)
-                log.info("Job %s queued (%s, %s)", ref, row["guest"], ", ".join(row["dates"]))
+                log.info("Job %s recorded as %s (%s, %s)", ref, row["status"], row["guest"], ", ".join(row["dates"]))
             return dict(row)
     except Exception as e:
         log.warning("Job ledger record failed for %s: %s", ref, e)
@@ -132,7 +143,8 @@ def watchdog(refire, alert, escalate, now=None):
     now = now if now is not None else time.time()
     actions = []
     for ref, row in list(_load().items()):
-        if row.get("queue_owned") or row.get("done_at") or row.get("status") in ("done", "manual"):
+        if (row.get("queue_owned") or row.get("email_only") or row.get("done_at")
+                or row.get("status") in ("done", "manual", "send_failed", "email_only")):
             continue
         queued = row.get("queued_at")
         age = now - float(queued if queued is not None else now)
@@ -158,7 +170,8 @@ def watchdog(refire, alert, escalate, now=None):
 
 
 def has_open():
-    return any(not r.get("done_at") and r.get("status") not in ("done", "manual", "pending_event")
+    return any(not r.get("email_only") and not r.get("done_at")
+               and r.get("status") not in ("done", "manual", "pending_event", "send_failed", "email_only")
                for r in _load().values())
 
 

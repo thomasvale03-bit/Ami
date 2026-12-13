@@ -191,7 +191,11 @@ class ScottsdaleSendCheck(unittest.TestCase):
         self.assertEqual(len(team), 1)
         self.assertTrue(team[0][1].startswith("Signed up: "))
         self.assertIn("Riot House", team[0][1])
-        self.assertIsNotNone(job_tracker.get("m1")["done_at"])
+        row = job_tracker.get("m1")
+        self.assertIsNotNone(row["done_at"])
+        self.assertEqual(row["status"], "done")
+        self.assertTrue(row.get("email_only"))
+        self.assertFalse(row.get("queue_owned"))
         ne.assert_not_called()
 
     def test_failed_send_alerts_and_exception_label(self):
@@ -202,7 +206,12 @@ class ScottsdaleSendCheck(unittest.TestCase):
         self.assertIn("did not send", ne.call_args[0][2])
         team = [s for s in sent if s[0] == main.rules.PLAYMAKER_EMAIL]
         self.assertTrue(team and team[0][1].startswith("SEND FAILED: "))
-        self.assertIsNone(job_tracker.get("m1")["done_at"])
+        row = job_tracker.get("m1")
+        self.assertIsNone(row["done_at"])
+        self.assertEqual(row["status"], "send_failed")
+        self.assertNotEqual(row["status"], "queued")
+        self.assertTrue(row.get("email_only"))
+        self.assertFalse(row.get("queue_owned"))
 
 
 if __name__ == "__main__":
