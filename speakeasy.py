@@ -39,7 +39,10 @@ LIV_VENUES = frozenset({"LIV Nightclub", "LIV Beach"})
 # Events that start at or after this hour (24h) are LIV Nightclub; earlier
 # starts are LIV Beach / LIV Dayclub. 10:30 PM is night, 11:00 AM is day.
 NIGHT_START_HOUR = 18
+# Live Event Manager ignores these and re-renders ?tab=active (~147 rows).
+# load_events must not request them: each extra pass is another full scan.
 OTHER_EVENT_TABS = ("past", "closed", "completed")
+_ROW_TEXT_JS = "els => els.map(e => e.innerText || '')"
 
 LOGIN_URL = os.environ.get("SPEAKEASY_LOGIN_URL", DEFAULT_LOGIN_URL).strip()
 EVENT_MANAGER_URL = os.environ.get("SPEAKEASY_EVENT_MANAGER_URL", DEFAULT_EVENT_MANAGER_URL).strip()
@@ -945,19 +948,52 @@ def _row_opener(row):
     return None
 
 
-def _harvest_rows(page, seen):
-    """Grid rows first (live Event Manager). Anchor links are the fallback."""
+def _row_texts(rows, count):
+    """Every grid row's text in one CDP call.
+
+    Per-row inner_text is the fallback when evaluate_all is missing, raises,
+    or returns a list that does not line up with count (so openers stay on
+    the row they were read from). None marks a row whose inner_text raised.
+    """
+    evaluate_all = getattr(rows, "evaluate_all", None)
+    if count and callable(evaluate_all):
+        try:
+            batched = evaluate_all(_ROW_TEXT_JS)
+        except Exception:  # noqa: BLE001
+            batched = None
+        if isinstance(batched, list) and len(batched) == count:
+            return ["" if item is None else str(item) for item in batched]
+    texts = []
+    for i in range(count):
+        try:
+            texts.append(rows.nth(i).inner_text() or "")
+        except Exception:  # noqa: BLE001
+            texts.append(None)
+    return texts
+
+
+def _needs_opener(card, night_iso):
+    """Openers are CDP locators. Build one for every row only when no night
+    was requested; otherwise only the rows on that date."""
+    if not night_iso:
+        return True
+    return (card.get("date") or "")[:10] == str(night_iso)[:10]
+
+
+def _harvest_rows(page, seen, night_iso=None):
+    """Grid rows first (live Event Manager). Anchor links are the fallback.
+
+    Row text is one evaluate_all round-trip. `_row_opener` runs only for
+    `night_iso`, or for every parsed row when `night_iso` is not given.
+    """
     found = []
     rows = page.locator(GRID_ROW_SELECTOR)
     try:
         count = rows.count()
     except Exception:  # noqa: BLE001
         count = 0
-    for i in range(count):
-        row = rows.nth(i)
-        try:
-            text = row.inner_text() or ""
-        except Exception:  # noqa: BLE001
+    for i, text in enumerate(_row_texts(rows, count)):
+        if text is None:
             continue
         key = re.sub(r"\s+", " ", text).strip()
         if not key or key in seen:
@@ -965,7 +1001,7 @@ def _harvest_rows(page, seen):
         card = parse_event_row(text)
         if not card:
             continue
-        card["opener"] = _row_opener(row)
+        card["opener"] = _row_opener(rows.nth(i)) if _needs_opener(card, night_iso) else None
         card["row_text"] = key
         seen.add(key)
         found.append(card)
@@ -1062,13 +1098,15 @@ def collect_cards(page, night_iso=None):
     shows up or the list stops growing.
 
     Live rows are div.grid > button, with no event-detail link and no EVE-
-    code in the text. a[href*='event-detail'] is only a fallback.
+    code in the text. a[href*='event-detail'] is only a fallback. Row text
+    is read in one batch; the row opener is built for `night_iso` only,
+    or for every row when no night was given.
     """
     seen, cards = set(), []
     searched = False
     for _ in range(40):
         before = len(cards)
-        for card in _harvest_rows(page, seen):
+        for card in _harvest_rows(page, seen, night_iso):
             cards.append(card)
         if _night_in(cards, night_iso):
             return cards
@@ -1092,38 +1130,29 @@ def collect_cards(page, night_iso=None):
 
 
 def load_events(page, night=None, venue=None):
-    """Active events first. Past/closed tabs are scanned only when the active
-    tab does not already contain a usable event for night+venue."""
+    """Footfall's Active events for `night`.
+
+    Live Event Manager has Active and Ended. `?tab=past`, `?tab=closed`, and
+    `?tab=completed` (OTHER_EVENT_TABS) ignore the query and re-render this
+    same Active list, so a night with no LIV event is read once. `venue` is
+    for the caller: choose_event(load_events(...), venue, night).
+    """
     found = []
     night_iso = None
     if night is not None:
         night_iso = night.isoformat() if hasattr(night, "isoformat") else str(night)[:10]
-    for tab in ("active",) + OTHER_EVENT_TABS:
-        try:
-            page.goto(event_manager_url(tab), wait_until="domcontentloaded")
-            _wait(page)
-            cards = collect_cards(page, night_iso)
-        except SpeakeasyError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            if tab == "active":
-                raise SpeakeasyError(f"event manager did not load ({type(exc).__name__})") from exc
-            continue
-        for card in cards:
-            card["tab"] = tab
-            if tab != "active" and not card.get("status"):
-                card["status"] = "closed"
-            found.append(card)
-        if night and venue:
-            try:
-                choose_event(found, venue, night)
-                return found
-            except NotOpen:
-                return found
-            except NotPosted:
-                continue
-            except SpeakeasyError:
-                raise
+    tab = "active"
+    try:
+        page.goto(event_manager_url(tab), wait_until="domcontentloaded")
+        _wait(page)
+        cards = collect_cards(page, night_iso)
+    except SpeakeasyError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise SpeakeasyError(f"event manager did not load ({type(exc).__name__})") from exc
+    for card in cards:
+        card["tab"] = tab
+        found.append(card)
     return found
 
 
