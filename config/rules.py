@@ -645,6 +645,23 @@ def scottsdale_venue(venues):
     return None
 
 
+def only_scottsdale(venue):
+    """True when every named venue is a Scottsdale door-list club.
+
+    Accepts a canonical name, a comma-separated ledger string, or a list.
+    Empty is false: an unnamed row is not a door-list signup. Any known Vegas
+    venue (including Drai's, ZOUK, and Ghostbar) makes this false, so a mixed
+    request is never treated as email-only.
+    """
+    if isinstance(venue, (list, tuple, set)):
+        parts = [str(v).strip() for v in venue if str(v).strip()]
+    else:
+        parts = [p.strip() for p in str(venue or "").split(",") if p.strip()]
+    if not parts or any(is_known_vegas_venue(normalize_venue_name(p)) for p in parts):
+        return False
+    return all(scottsdale_venue([p]) for p in parts)
+
+
 # Date-specific venue remaps (Thomas, Nov 27 2026): any Vegas sign-up on
 # these nights is booked at the named club instead, recorded as a venue
 # change like a fallback. Scottsdale venues are never moved.
