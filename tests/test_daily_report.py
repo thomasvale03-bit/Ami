@@ -664,7 +664,7 @@ class CombinedMorningPostTest(unittest.TestCase):
 
             with mock.patch.object(mod, 'post_channel', boom), mock.patch('sys.stdout', new=open(os.path.join(d, 'out.txt'), 'w')) as out:
                 rc = mod.main(['--report-file', report, '--jobs-file', jobs_path,
-                               '--date', '2026-11-23', '--dry-run'])
+                               '--date', '2026-11-23', '--dry-run', '--with-venues'])
                 out.close()
             self.assertEqual(rc, 0)
             self.assertEqual(posted, [])
@@ -714,8 +714,8 @@ class LivSpeakeasySectionTest(unittest.TestCase):
         day = datetime(2026, 12, 13, tzinfo=PHX).date()
         text = dr.merge_daily_report(
             SUN_REPORT, [], night=day,
-            liv={'ok': False, 'reason': 'no Active LIV event'})
-        self.assertIn('LIV: unavailable (no Active LIV event)', text)
+            liv={'ok': False, 'reason': 'no longer on Speakeasy Active list'})
+        self.assertIn('LIV: unavailable (no longer on Speakeasy Active list)', text)
         self.assertNotIn('LIV: 0|', text)
         self.assertIn('XS: 0|n/a', text)
         self.assertIn('Tom: 63|0', text)
@@ -782,6 +782,84 @@ class LivSpeakeasySectionTest(unittest.TestCase):
             self.assertIn('Tom: 63|0', body)
             self.assertNotIn('urvenue) for', body)
 
+    def _run_post(self, name, argv_extra, report_text, fake_liv=None):
+        import importlib.util
+        script = Path(__file__).resolve().parents[1] / 'tools' / 'post_daily_report.py'
+        spec = importlib.util.spec_from_file_location(name, script)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as d:
+            report = os.path.join(d, 'jarvis.txt')
+            Path(report).write_text(report_text)
+            out_path = os.path.join(d, 'out.txt')
+            calls = []
+
+            def boom(*a, **k):
+                raise AssertionError('dry-run must not post')
+
+            def no_queue(*a, **k):
+                raise AssertionError('default path must not read the queue')
+
+            def liv(night):
+                calls.append(night.isoformat())
+                return fake_liv
+
+            patches = [mock.patch.object(mod, 'post_channel', boom),
+                       mock.patch.object(mod, 'load_jobs', no_queue)]
+            if fake_liv is not None:
+                patches.append(mock.patch.object(mod, 'load_liv_counts', liv))
+            with mock.patch('sys.stdout', new=open(out_path, 'w')) as out:
+                for p in patches:
+                    p.start()
+                try:
+                    rc = mod.main(['--report-file', report, '--dry-run'] + argv_extra)
+                finally:
+                    for p in reversed(patches):
+                        p.stop()
+                    out.close()
+            return rc, Path(out_path).read_text(), calls
+
+    def test_default_path_posts_jarvis_text_with_speakeasy_liv_and_no_by_venue(self):
+        self.assertNotIn('AMYI_WEBHOOK_URL', os.environ)
+        jarvis = 'Subject: ' + SUN_REPORT
+        rc, body, calls = self._run_post(
+            'post_daily_report_default', ['--date', '2026-12-13'], jarvis,
+            fake_liv={'ok': True, 'guests': 4, 'checked_in': 0})
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls, ['2026-12-13'])
+        self.assertEqual(body, jarvis.replace(
+            'XS and LIV (urvenue) for Sun 12/13:',
+            'XS (urvenue) and LIV (Speakeasy) for Sun 12/13:').replace(
+            'LIV: 0|n/a', 'LIV: 4|0'))
+        self.assertNotIn('By venue', body)
+
+    def test_default_path_without_xs_liv_block_is_jarvis_text_unchanged(self):
+        jarvis = 'Subject: Daily Guestlist Report - Mon 11/23\n\nThese are TAO numbers for Mon 11/23.\nTom: 15|7\n'
+        rc, body, calls = self._run_post(
+            'post_daily_report_noblock', ['--date', '2026-11-23'], jarvis)
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls, [])
+        self.assertEqual(body, jarvis)
+        self.assertNotIn('By venue', body)
+
+    def test_liv_line_cli_prints_only_the_liv_line(self):
+        import importlib.util
+        script = Path(__file__).resolve().parents[1] / 'tools' / 'liv_speakeasy_line.py'
+        spec = importlib.util.spec_from_file_location('liv_speakeasy_line', script)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        seen = []
+
+        def fake(night):
+            seen.append(night.isoformat())
+            return {'ok': True, 'guests': 4, 'checked_in': 0}
+
+        # Injected loader so no browser starts.
+        self.assertEqual(mod.liv_line('2026-12-13', loader=fake), 'LIV: 4|0')
+        self.assertEqual(seen, ['2026-12-13'])
+        self.assertEqual(mod.liv_line('2026-12-13', loader=lambda n: {'ok': False, 'reason': 'no longer on Speakeasy Active list'}),
+                         'LIV: unavailable (no longer on Speakeasy Active list)')
+
     def test_missing_speakeasy_login_is_unavailable_and_does_not_launch(self):
         import importlib.util
         script = Path(__file__).resolve().parents[1] / 'tools' / 'post_daily_report.py'
@@ -791,6 +869,8 @@ class LivSpeakeasySectionTest(unittest.TestCase):
         env = {k: v for k, v in os.environ.items()
                if k not in ('SPEAKEASY_EMAIL', 'SPEAKEASY_PASSWORD',
                             'SPEAKEASY_ALLOW_SESSION_ONLY', 'AMYI_WEBHOOK_URL')}
+        # Point at a missing env file so the box worker's login is not loaded.
+        env['AMY_WORKER_ENV_FILE'] = os.path.join(tempfile.gettempdir(), 'no-such-amy-worker.env')
         with mock.patch.dict(os.environ, env, clear=True):
             import speakeasy
             with mock.patch.object(speakeasy, 'read_liv_night_counts',
@@ -818,3 +898,44 @@ class AppHookTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SpeakeasyEnvSetupTest(unittest.TestCase):
+    def _mod(self, name):
+        import importlib.util
+        script = Path(__file__).resolve().parents[1] / 'tools' / 'post_daily_report.py'
+        spec = importlib.util.spec_from_file_location(name, script)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_env_file_fills_missing_names_and_keeps_existing(self):
+        mod = self._mod('post_daily_report_envfile')
+        with tempfile.TemporaryDirectory() as d:
+            env_path = os.path.join(d, 'amy-worker.env')
+            Path(env_path).write_text("# comment\nSPEAKEASY_EMAIL=from-file\nexport SPEAKEASY_PASSWORD='pw-file'\nOTHER=x\n")
+            with mock.patch.dict(os.environ, {'SPEAKEASY_EMAIL': 'already-set'}, clear=True):
+                mod.prepare_speakeasy_env(env_file=env_path, cdp_url='http://127.0.0.1:9')
+                self.assertEqual(os.environ['SPEAKEASY_EMAIL'], 'already-set')
+                self.assertEqual(os.environ['SPEAKEASY_PASSWORD'], 'pw-file')
+                self.assertNotIn('AMY_BROWSER_CDP_URL', os.environ)
+
+    def test_cdp_used_only_when_worker_chrome_answers(self):
+        mod = self._mod('post_daily_report_cdp')
+        with tempfile.TemporaryDirectory() as d:
+            missing = os.path.join(d, 'none.env')
+            with mock.patch.dict(os.environ, {}, clear=True):
+                mod.prepare_speakeasy_env(env_file=missing, cdp_url='http://127.0.0.1:9')
+                self.assertNotIn('AMY_BROWSER_CDP_URL', os.environ)
+
+            class Resp:
+                status = 200
+                def __enter__(self):
+                    return self
+                def __exit__(self, *a):
+                    return False
+
+            with mock.patch.dict(os.environ, {}, clear=True), \
+                    mock.patch('urllib.request.urlopen', lambda *a, **k: Resp()):
+                mod.prepare_speakeasy_env(env_file=missing, cdp_url='http://127.0.0.1:9335')
+                self.assertEqual(os.environ['AMY_BROWSER_CDP_URL'], 'http://127.0.0.1:9335')

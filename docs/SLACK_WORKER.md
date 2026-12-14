@@ -24,9 +24,11 @@ books, cancels or emails, and it does not change booking behaviour.
 
 ## Daily report (`#generalchat`)
 Morning guest-list numbers go out as **one** `#generalchat` post
-(`C0CJK07GMHV`, override with `SLACK_DAILY_REPORT_CHANNEL`). AMYI appends a
-`By venue (parties | girls/guys)` section for the previous Phoenix night to
-the Daily Guestlist Report text Jarvis hands over, then posts once:
+(`C0CJK07GMHV`, override with `SLACK_DAILY_REPORT_CHANNEL`). By default AMYI
+posts the Daily Guestlist Report text Jarvis hands over as written, with only
+the XS and LIV block rewritten (below). The `By venue (parties | girls/guys)`
+section for the previous Phoenix night is appended only with `--with-venues`
+(Tom, Nov 28 2026: not needed). It posts once:
 
 `python3 tools/post_daily_report.py --report-file /path/to/jarvis-report.txt`
 
@@ -65,6 +67,13 @@ in. `tools/post_daily_report.py` reads it before posting:
 
 The read does not click Add new or Save Guest List. It runs only when the
 XS/LIV block is in the file, so a report without that block does not log in.
+
+When a report is posted from a Slack draft card instead of through
+`tools/post_daily_report.py`, run
+`python3 tools/liv_speakeasy_line.py --date YYYY-MM-DD`. It prints only the LIV
+line for that night from Speakeasy, for example `LIV: 4|0`, or
+`LIV: unavailable (<short reason>)`. Put that line in place of Jarvis's
+`LIV:` line and relabel the heading `XS (urvenue) and LIV (Speakeasy)`.
 
 The Slack worker's separate 6:00 AM scheduled post is **off by default**.
 Set `SLACK_DAILY_REPORT_ENABLED=1` (or `true`/`yes`/`on`) to turn that
