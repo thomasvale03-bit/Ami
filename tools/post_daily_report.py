@@ -131,6 +131,62 @@ def parse_night(value, now=None):
         raise SystemExit(f'invalid --date {value!r}; use YYYY-MM-DD') from None
 
 
+WORKER_ENV_FILE = '/home/box/.config/amy-worker.env'
+WORKER_CDP_URL = 'http://127.0.0.1:9335'
+BOX_BROWSER_LOCK = '/workspace/.tao_browser.lock'
+
+
+def prepare_speakeasy_env(env_file=WORKER_ENV_FILE, cdp_url=WORKER_CDP_URL):
+    """Use the booking worker's Speakeasy login and plain Chrome on the box.
+
+    Loads KEY=VALUE lines from the worker's env file (never printed) for
+    names not already set, the same file tools/run_worker_box.sh sources.
+    When that Chrome's CDP port answers, attach to it like booking_worker
+    (AMY_BROWSER_CDP_URL) instead of launching Playwright's own browser.
+    """
+    path = Path(os.environ.get('AMY_WORKER_ENV_FILE') or env_file)
+    try:
+        lines = path.read_text().splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith('#') or '=' not in line:
+            continue
+        key, value = line.split('=', 1)
+        key = key.strip()
+        if key.startswith('export '):
+            key = key[len('export '):].strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+            value = value[1:-1]
+        if key and not os.environ.get(key):
+            os.environ[key] = value
+    if not os.environ.get('AMY_BROWSER_CDP_URL') and os.environ.get('AMY_REPORT_NO_CDP', '').lower() != 'true':
+        import urllib.request as _u
+        try:
+            with _u.urlopen(cdp_url.rstrip('/') + '/json/version', timeout=2) as resp:
+                if resp.status == 200:
+                    os.environ['AMY_BROWSER_CDP_URL'] = cdp_url
+        except Exception:  # noqa: BLE001
+            pass
+    if not os.environ.get('CHROMIUM_PATH') and Path('/usr/bin/google-chrome').exists():
+        os.environ['CHROMIUM_PATH'] = '/usr/bin/google-chrome'
+
+
+def _browser_lock():
+    """Hold the shared box browser lock so the read never lands on the
+    booking worker's tab. No-op off the box."""
+    import contextlib
+    if not Path(BOX_BROWSER_LOCK).parent.is_dir() or not Path('/home/box/.config/amy-worker.env').exists():
+        return contextlib.nullcontext()
+    try:
+        from tools import browser_lock
+    except Exception:  # noqa: BLE001
+        return contextlib.nullcontext()
+    return browser_lock.held('daily-report-liv')
+
+
 def load_liv_counts(night):
     """Read-only Speakeasy LIV totals. Never raises and never logs a secret.
 
@@ -141,10 +197,12 @@ def load_liv_counts(night):
     except Exception:  # noqa: BLE001
         return {'ok': False, 'reason': 'Speakeasy guest list could not be read'}
     try:
+        prepare_speakeasy_env()
         session_only = os.environ.get('SPEAKEASY_ALLOW_SESSION_ONLY', '').lower() == 'true'
         if not speakeasy.has_credentials() and not session_only:
             return {'ok': False, 'reason': 'Speakeasy login unavailable'}
-        return speakeasy.read_liv_night_counts(night)
+        with _browser_lock():
+            return speakeasy.read_liv_night_counts(night)
     except Exception as exc:  # noqa: BLE001
         return {'ok': False, 'reason': speakeasy.report_failure_reason(exc)}
 
