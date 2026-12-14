@@ -73,7 +73,7 @@ UNPOSTED_CLOSED_DAYS = int(os.environ.get("AMY_UNPOSTED_CLOSED_DAYS", "7") or 7)
 
 
 class Stop(Exception):
-    """End this job now with `action` (manual|uncertain|retry) and a reason."""
+    """End this job now with `action` (manual|uncertain|retry|close) and a reason."""
 
     def __init__(self, action, reason, **extra):
         super().__init__(reason)
@@ -855,6 +855,10 @@ class Worker:
         import queue_service
         today = queue_service.booking_today(self.now())
         reason = queue_service.source_policy(ref, raw, today)
+        if reason == queue_service.TICKETS_ALREADY_PURCHASED:
+            # Genderless Posh ticket on a tickets-only night. Do not book,
+            # do not send the buy-tickets email, and do not alert the owner.
+            raise Stop("close", reason)
         if reason:
             raise Stop("manual", reason)
         self._check_guest_details(job, ref, token, raw)

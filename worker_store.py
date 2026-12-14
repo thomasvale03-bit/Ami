@@ -179,12 +179,14 @@ class Store:
             out.pop('claim_token', None)
         return out
 
-    def enqueue(self, ref, raw, now=None, reason=''):
+    def enqueue(self, ref, raw, now=None, reason='', state=None):
         now = time.time() if now is None else now
+        if state is None:
+            state = 'manual' if reason else 'queued'
         with self.connect() as db:
             db.execute('''INSERT OR IGNORE INTO queue_jobs(ref,raw,state,created,updated,due,reason)
                           VALUES(?,?,?,?,?,?,?)''',
-                       (ref, json.dumps(raw), 'manual' if reason else 'queued', now, now, now, reason))
+                       (ref, json.dumps(raw), state, now, now, now, reason))
         return self.get(ref)
 
     def get(self, ref):
@@ -288,7 +290,9 @@ class Store:
         tonight's guests are booked before next month's. Jobs that fail the
         source policy (past date, held, JEWEL after Nov 21 ...) are moved to
         manual on the way and do NOT use up the claim: the next runnable job is
-        handed out instead. `slot=None` (worker mode) records no hourly batch;
+        handed out instead. A genderless Posh ticket on a tickets-only night
+        is closed instead (already purchased; no booking and no email).
+        `slot=None` (worker mode) records no hourly batch;
         the single-lane active-job check still prevents double assignment.
         """
         with self.connect() as db:
@@ -308,7 +312,7 @@ class Store:
             self.archive_past(db, now)
             rows = db.execute("""SELECT * FROM queue_jobs WHERE state IN ('queued','retry') AND due<=?
                 ORDER BY COALESCE(json_extract(raw,'$.start_date'),'9999-12-31'),created,ref""", (now,)).fetchall()
-            from queue_service import source_policy, booking_today
+            from queue_service import TICKETS_ALREADY_PURCHASED, source_policy, booking_today
             today = booking_today(now)
             refs = []
             for row in rows:
@@ -316,6 +320,12 @@ class Store:
                     break
                 ref = row['ref']
                 reason = source_policy(ref, json.loads(row['raw']), today)
+                if reason == TICKETS_ALREADY_PURCHASED:
+                    # Already holding a ticket. Close without booking, email,
+                    # or a manual-review alert. Do not spend the claim.
+                    db.execute("""UPDATE queue_jobs SET state='closed',reason=?,updated=?,claim_token=NULL,
+                                  lease_until=NULL WHERE ref=?""", (reason, now, ref))
+                    continue
                 if reason:
                     db.execute("UPDATE queue_jobs SET state='manual',reason=?,updated=? WHERE ref=?", (reason, now, ref))
                     continue
@@ -841,6 +851,12 @@ class Store:
                     raise Conflict('Actionable reason required')
                 state = 'submission_uncertain' if action == 'uncertain' else 'manual'
                 saved['resolution'] = metadata
+            elif action == 'close':
+                from queue_service import TICKETS_ALREADY_PURCHASED
+                if state != 'assigned' or reason != TICKETS_ALREADY_PURCHASED:
+                    raise Conflict('Only an assigned purchased ticket on a tickets-only night can be closed this way')
+                state, lease = 'closed', None
+                saved['tickets_already_purchased'] = {'at': now, 'reason': reason}
             elif action == 'complete':
                 if state != 'assigned':
                     raise Conflict('Paused verification cannot be marked complete')
