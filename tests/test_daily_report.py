@@ -671,6 +671,135 @@ class CombinedMorningPostTest(unittest.TestCase):
             self.assertIn('Marquee: 1 | 1F/1M', Path(os.path.join(d, 'out.txt')).read_text())
 
 
+SUN_REPORT = (
+    "Daily Guestlist Report - Sun 12/13\n"
+    "\n"
+    "These are TAO numbers for Sun 12/13.\n"
+    "\n"
+    "Promoter: Guestlist | Checked in\n"
+    "Tom: 63|0\n"
+    "Jp: 0|0\n"
+    "\n"
+    "The House total is 63|0.\n"
+    "\n"
+    "XS and LIV (urvenue) for Sun 12/13:\n"
+    "XS: 0|n/a\n"
+    "LIV: 0|n/a\n"
+    "LIV Beach: 5|n/a\n"
+)
+
+
+class LivSpeakeasySectionTest(unittest.TestCase):
+    def setUp(self):
+        os.environ.pop('AMYI_WEBHOOK_URL', None)
+
+    def test_knolldoll_replaces_liv_and_leaves_xs_tao_and_beach(self):
+        day = datetime(2026, 12, 13, tzinfo=PHX).date()
+        text = dr.merge_daily_report(
+            SUN_REPORT, [], night=day,
+            liv={'ok': True, 'guests': 4, 'checked_in': 0, 'event': 'Knolldoll'})
+        self.assertIn('XS (urvenue) and LIV (Speakeasy) for Sun 12/13:', text)
+        self.assertNotIn('XS and LIV (urvenue)', text)
+        self.assertIn('XS: 0|n/a', text)
+        self.assertIn('LIV: 4|0', text)
+        self.assertNotIn('LIV: 0|n/a', text)
+        self.assertIn('LIV Beach: 5|n/a', text)
+        self.assertIn('These are TAO numbers for Sun 12/13.', text)
+        self.assertIn('Tom: 63|0', text)
+        self.assertIn('The House total is 63|0.', text)
+        self.assertNotIn('Yeyman', text)
+        self.assertNotIn('Knolldoll', text)
+
+    def test_unread_speakeasy_is_unavailable_not_zero(self):
+        day = datetime(2026, 12, 13, tzinfo=PHX).date()
+        text = dr.merge_daily_report(
+            SUN_REPORT, [], night=day,
+            liv={'ok': False, 'reason': 'no Active LIV event'})
+        self.assertIn('LIV: unavailable (no Active LIV event)', text)
+        self.assertNotIn('LIV: 0|', text)
+        self.assertIn('XS: 0|n/a', text)
+        self.assertIn('Tom: 63|0', text)
+
+    def test_check_in_column_missing_keeps_guest_count_and_na(self):
+        text = dr.format_liv_counts({'ok': True, 'guests': 4, 'checked_in': None})
+        self.assertEqual(text, 'LIV: 4|n/a')
+
+    def test_a_token_in_the_reason_is_hidden(self):
+        day = datetime(2026, 12, 13, tzinfo=PHX).date()
+        text = dr.merge_daily_report(
+            SUN_REPORT, [], night=day,
+            liv={'ok': False, 'reason': 'bad xoxb-supersecretvalue'})
+        self.assertIn('[hidden]', text)
+        self.assertNotIn('xoxb-supersecretvalue', text)
+        self.assertNotIn('supersecretvalue', text)
+
+    def test_no_section_leaves_jarvis_text_and_does_not_need_liv(self):
+        day = datetime(2026, 11, 23, tzinfo=PHX).date()
+        jarvis = "These are TAO numbers for Mon 11/23.\nTom: 15|7\n"
+        text = dr.merge_daily_report(jarvis, [], night=day, liv={'ok': True, 'guests': 9, 'checked_in': 1})
+        self.assertIn('Tom: 15|7', text)
+        self.assertNotIn('Speakeasy', text)
+        self.assertNotIn('LIV:', text)
+
+    def test_post_script_rewrites_liv_on_dry_run_without_posting_or_webhook(self):
+        import importlib.util
+        self.assertNotIn('AMYI_WEBHOOK_URL', os.environ)
+        script = Path(__file__).resolve().parents[1] / 'tools' / 'post_daily_report.py'
+        spec = importlib.util.spec_from_file_location('post_daily_report_liv', script)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as d:
+            report = os.path.join(d, 'jarvis.txt')
+            jobs_path = os.path.join(d, 'jobs.json')
+            Path(report).write_text(SUN_REPORT)
+            Path(jobs_path).write_text(json.dumps({'jobs': []}))
+            posted = []
+            calls = []
+
+            def boom(*a, **k):
+                posted.append(1)
+                raise AssertionError('dry-run must not post')
+
+            def fake_liv(night):
+                calls.append(night.isoformat())
+                self.assertNotIn('AMYI_WEBHOOK_URL', os.environ)
+                return {'ok': True, 'guests': 4, 'checked_in': 0}
+
+            out_path = os.path.join(d, 'out.txt')
+            with mock.patch.object(mod, 'post_channel', boom), \
+                    mock.patch.object(mod, 'load_liv_counts', fake_liv), \
+                    mock.patch('sys.stdout', new=open(out_path, 'w')) as out:
+                rc = mod.main(['--report-file', report, '--jobs-file', jobs_path,
+                               '--date', '2026-12-13', '--dry-run'])
+                out.close()
+            body = Path(out_path).read_text()
+            self.assertEqual(rc, 0)
+            self.assertEqual(posted, [])
+            self.assertEqual(calls, ['2026-12-13'])
+            self.assertIn('XS (urvenue) and LIV (Speakeasy) for Sun 12/13:', body)
+            self.assertIn('LIV: 4|0', body)
+            self.assertIn('XS: 0|n/a', body)
+            self.assertIn('Tom: 63|0', body)
+            self.assertNotIn('urvenue) for', body)
+
+    def test_missing_speakeasy_login_is_unavailable_and_does_not_launch(self):
+        import importlib.util
+        script = Path(__file__).resolve().parents[1] / 'tools' / 'post_daily_report.py'
+        spec = importlib.util.spec_from_file_location('post_daily_report_nologin', script)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        env = {k: v for k, v in os.environ.items()
+               if k not in ('SPEAKEASY_EMAIL', 'SPEAKEASY_PASSWORD',
+                            'SPEAKEASY_ALLOW_SESSION_ONLY', 'AMYI_WEBHOOK_URL')}
+        with mock.patch.dict(os.environ, env, clear=True):
+            import speakeasy
+            with mock.patch.object(speakeasy, 'read_liv_night_counts',
+                                   side_effect=AssertionError('browser must not start')):
+                result = mod.load_liv_counts(datetime(2026, 12, 13, tzinfo=PHX).date())
+        self.assertEqual(result, {'ok': False, 'reason': 'Speakeasy login unavailable'})
+        self.assertNotIn('0', result['reason'])
+
+
 class AppHookTest(unittest.TestCase):
     def test_amy_persona_starts_daily_reporter_jacob_does_not(self):
         from slack_worker import app as sw_app

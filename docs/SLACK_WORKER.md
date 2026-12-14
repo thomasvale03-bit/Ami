@@ -38,6 +38,34 @@ only — booking behavior is unchanged. Girls/Guys (F/M) sum every qualifying
 job. Guests are first name plus last initial. No pay figures, emails, or
 phones. Booking updates stay in `#amy-bookings`.
 
+Jarvis's text also has an XS and LIV block, historically labeled
+`XS and LIV (urvenue)`. LIV Nightclub moved to Speakeasy Manager on Dec 11
+2026, so that label was counting LIV from an empty UrVenue list (`0|n/a`).
+`merge_daily_report` rewrites the block when a Speakeasy result is passed
+in. `tools/post_daily_report.py` reads it before posting:
+
+* Heading becomes `XS (urvenue) and LIV (Speakeasy) for <the same day>`.
+* The `XS:` line is left as Jarvis wrote it (still UrVenue). LIV Beach,
+  Encore, and the TAO promoter lines are not changed.
+* `LIV:` is that night's LIV Nightclub guest list on Speakeasy. The reader
+  switches to the **FOOTFALL LLC** promoter group and opens only the
+  **Active** events list (`load_events`). It does not open the past,
+  closed, or completed tabs. A row that is still on Active after the night
+  is marked ended is still counted. The event is the Active LIV night
+  event for that date (for Sun Dec 13 2026, Knolldoll / EVE-48QCDT).
+* Guest-list count is the sum of the Guests column. `2 (0m, 2f)` counts as
+  2 people, so two such rows are 4. Checked-in is the sum of the **Check
+  In** column on those rows, `(0m, 0f)` counting as 0, printed `4|0`.
+  The column is used whenever it is on the page, including a real 0. The
+  footer check-in pills are the same column's totals and are used only
+  when the virtual list did not mount every row.
+* If Speakeasy cannot be read (no login, no Active event, the page did not
+  load), the line is `LIV: unavailable (<short reason>)` and is not `0`.
+  The reason never includes a password, token, email, or page dump.
+
+The read does not click Add new or Save Guest List. It runs only when the
+XS/LIV block is in the file, so a report without that block does not log in.
+
 The Slack worker's separate 6:00 AM scheduled post is **off by default**.
 Set `SLACK_DAILY_REPORT_ENABLED=1` (or `true`/`yes`/`on`) to turn that
 poster back on. When enabled, it still posts at most once per night at

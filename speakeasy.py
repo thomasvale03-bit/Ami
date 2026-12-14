@@ -572,14 +572,15 @@ def _is_closed(event):
     return any(word in status for word in ("closed", "cancel", "ended", "inactive", "past"))
 
 
-def choose_event(events, venue, night):
+def choose_event(events, venue, night, allow_closed=False):
     """The active FOOTFALL event for this date and day-part.
 
     One event that day is used when its start matches (or has no time).
     When both a daytime and a nighttime event are posted, LIV Beach takes
     the day start and LIV Nightclub takes the night start. A missing part
     is NotPosted. A matching event that is closed (or only on a past tab)
-    is NotOpen.
+    is NotOpen, unless allow_closed (the morning report still counts a
+    list that remains on the Active tab after the night).
     """
     venue = canonical_liv(venue)
     night_iso = night.isoformat() if hasattr(night, "isoformat") else str(night)[:10]
@@ -619,7 +620,9 @@ def choose_event(events, venue, night):
     open_ones = [event for event in pool if not _is_closed(event)]
     if not open_ones:
         event = pool[0]
-        raise NotOpen(event.get("status") or "closed", event.get("name") or event.get("code") or "")
+        if not allow_closed:
+            raise NotOpen(event.get("status") or "closed", event.get("name") or event.get("code") or "")
+        return event
     return open_ones[0]
 
 
@@ -1368,6 +1371,242 @@ def add_liv_guest(venue, night, guest, *, ref, rehearse=False, screenshot_path=N
             _login(browser_page)
             return _add_liv_on_page(browser_page, venue, night, guest, ref=ref, rehearse=rehearse,
                                     screenshot_path=screenshot_path, before_submit=before_submit)
+        finally:
+            try:
+                closable.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+# Guest-list rows: "Yeyman De La Rosa 2 (0m, 2f) (0m, 0f)".
+# The leading number is the Guests column (party size, including unisex).
+# The second "(Nm, Nf)" is the Check In column. It has no leading total.
+_GUEST_CHECK_RE = re.compile(
+    r"(?<![\d(])(\d+)\s*\(\s*(\d+)\s*m\s*,\s*(\d+)\s*f\s*\)"
+    r"(?:\s*\(\s*(\d+)\s*m\s*,\s*(\d+)\s*f\s*\))?",
+    re.I,
+)
+_SNAPSHOT_GUEST_LIST_JS = r"""() => {
+  const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  const local = (c) => {
+    const head = String(c || '').split('__')[0];
+    const bits = head.split('_');
+    return bits[bits.length - 1];
+  };
+  const has = (el, name) => [...el.classList].some(c => local(c) === name);
+  const num = (el) => {
+    const t = norm(el && el.textContent);
+    return /^\d+$/.test(t) ? Number(t) : null;
+  };
+  const headers = [...document.querySelectorAll('div')]
+    .filter(el => has(el, 'listHeaderCell')).map(el => norm(el.textContent));
+  const rows = [...document.querySelectorAll('div')]
+    .filter(el => has(el, 'listDataRow')).map(el => norm(el.innerText));
+  const totalEl = [...document.querySelectorAll('span,div')].find(el => has(el, 'summaryTotal'));
+  const checkins = [...document.querySelectorAll('span,div')]
+    .filter(el => has(el, 'summaryCheckInPill')).map(num);
+  const scroller = [...document.querySelectorAll('div')].find(el => has(el, 'listTableScroll'));
+  const atEnd = !scroller || (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4);
+  return {headers, rows, total: totalEl ? num(totalEl) : null, checkins, atEnd};
+}"""
+_SCROLL_GUEST_LIST_JS = r"""() => {
+  const local = (c) => {
+    const head = String(c || '').split('__')[0];
+    const bits = head.split('_');
+    return bits[bits.length - 1];
+  };
+  const scroller = [...document.querySelectorAll('div')]
+    .find(el => [...el.classList].some(c => local(c) === 'listTableScroll'));
+  if (!scroller) return true;
+  const step = Math.max(scroller.clientHeight - 40, 200);
+  scroller.scrollTop = Math.min(scroller.scrollTop + step, scroller.scrollHeight);
+  return scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4;
+}"""
+
+
+def parse_guest_list_text(text, check_in_present=False):
+    """Sum the Guests column and the Check In column from guest-list row text.
+
+    `2 (0m, 2f)` is 2 guests. The following `(0m, 0f)` is 0 checked in.
+    The leading number is the party size, so unisex guests are included.
+    Checked-in is male + female from the Check In column. None when that
+    column is not in the text.
+    """
+    guests = checked = rows = 0
+    saw_check = False
+    for match in _GUEST_CHECK_RE.finditer(text or ""):
+        guests += int(match.group(1))
+        rows += 1
+        if match.group(4) is not None:
+            checked += int(match.group(4)) + int(match.group(5))
+            saw_check = True
+        elif check_in_present:
+            saw_check = True
+    return {"guests": guests, "checked_in": checked if saw_check else None, "rows": rows}
+
+
+def _check_in_header(headers):
+    for header in headers or []:
+        if re.fullmatch(r"check\s*in", str(header or "").strip(), re.I):
+            return True
+    return False
+
+
+def _pill_total(checkins):
+    if not isinstance(checkins, list) or not checkins:
+        return None
+    nums = []
+    for item in checkins:
+        if isinstance(item, bool) or not isinstance(item, int):
+            return None
+        nums.append(item)
+    return sum(nums)
+
+
+def combine_guest_counts(parsed, summary, header_ok):
+    """Prefer each row's Check In cell. Use the footer when the virtual list
+    did not mount every row. The footer sums that same column."""
+    summary = summary or {}
+    total = summary.get("total")
+    if isinstance(total, bool) or not isinstance(total, int):
+        total = None
+    pills = _pill_total(summary.get("checkins"))
+    rows = int(parsed.get("rows") or 0)
+    guests = int(parsed.get("guests") or 0)
+    checked = parsed.get("checked_in")
+    if total is not None and (rows == 0 or total > guests):
+        guests = total
+        if pills is not None:
+            checked = pills
+    elif checked is None and pills is not None:
+        checked = pills
+    readable = rows > 0 or header_ok or total is not None
+    if not readable:
+        return {"guests": None, "checked_in": None, "rows": rows}
+    if checked is None and header_ok and guests == 0:
+        checked = 0
+    return {"guests": guests, "checked_in": checked, "rows": rows}
+
+
+def collect_guest_list_counts(page):
+    """Read-only guest totals for the open list. Does not click Add new or Save.
+
+    Scrolls the virtual list so a row below the first screen is still counted.
+    A missing Check In column raises SpeakeasyError (the caller must not
+    report a fake 0).
+    """
+    seen, keys = [], set()
+    headers, summary = [], {}
+    try:
+        for _ in range(40):
+            snap = page.evaluate(_SNAPSHOT_GUEST_LIST_JS) or {}
+            if not isinstance(snap, dict):
+                break
+            headers = snap.get("headers") or headers
+            if isinstance(snap.get("total"), int) and not isinstance(snap.get("total"), bool):
+                summary["total"] = snap.get("total")
+            if isinstance(snap.get("checkins"), list):
+                summary["checkins"] = snap.get("checkins")
+            for row in snap.get("rows") or []:
+                key = re.sub(r"\s+", " ", str(row or "")).strip()
+                if key and key not in keys:
+                    keys.add(key)
+                    seen.append(key)
+            if bool(snap.get("atEnd", True)):
+                break
+            page.evaluate(_SCROLL_GUEST_LIST_JS)
+            _wait(page, 150)
+    except SpeakeasyError:
+        raise
+    except Exception:  # noqa: BLE001
+        # A page without the snapshot script can still be read from its text.
+        # Rows already collected stay; a later scroll error must not drop them.
+        pass
+    header_ok = _check_in_header(headers)
+    parsed = parse_guest_list_text("\n".join(seen), check_in_present=header_ok)
+    if parsed["rows"] == 0 and not seen:
+        try:
+            body = page.locator("body").inner_text() or ""
+        except Exception:  # noqa: BLE001
+            body = ""
+        if body:
+            parsed = parse_guest_list_text(body, check_in_present=header_ok)
+            if not header_ok and re.search(r"(?m)^\s*check\s*in\s*$", body, re.I):
+                header_ok = True
+                parsed = parse_guest_list_text(body, check_in_present=True)
+    combined = combine_guest_counts(parsed, summary, header_ok)
+    if combined["guests"] is None:
+        raise SpeakeasyError("Check In column was not on the guest list")
+    return combined
+
+
+def report_failure_reason(exc):
+    """Short reason safe to print. Never includes the page, a login, or a token."""
+    if isinstance(exc, LoginUnavailable):
+        return "Speakeasy login unavailable"
+    if isinstance(exc, NotPosted):
+        return "no Active LIV event"
+    if isinstance(exc, NotOpen):
+        return "LIV event is not open"
+    msg = str(exc or "")
+    if "Check In column" in msg:
+        return "Check In column was not on the guest list"
+    if "org switcher" in msg or "FOOTFALL" in msg:
+        return "could not switch to FOOTFALL LLC"
+    if "event manager did not load" in msg:
+        return "Speakeasy event list did not load"
+    if "guest list" in msg:
+        return "guest list page did not load"
+    return "Speakeasy guest list could not be read"
+
+
+def _read_liv_on_page(page, night):
+    """FOOTFALL LLC, Active events, LIV Nightclub. Does not open other tabs."""
+    venue = "LIV Nightclub"
+    if isinstance(night, str):
+        night = date.fromisoformat(night[:10])
+    url = getattr(page, "url", "") or ""
+    if "/login" in url or not url:
+        _login(page)
+    org = ensure_footfall(page)
+    # allow_closed: the report runs the morning after, and a list can still
+    # be on the Active tab after Speakeasy marks the night ended.
+    event = choose_event(load_events(page, night, venue), venue, night, allow_closed=True)
+    open_guest_list(page, event, night)
+    counts = collect_guest_list_counts(page)
+    log.info("LIV Speakeasy counts %s guests=%s checked_in=%s code=%s",
+             night.isoformat(), counts.get("guests"), counts.get("checked_in"),
+             event.get("code") or "")
+    return {
+        "ok": True,
+        "guests": counts["guests"],
+        "checked_in": counts["checked_in"],
+        "rows": counts.get("rows") or 0,
+        "event": event.get("name") or "",
+        "code": event.get("code") or "",
+        "org": org,
+        "tab": "active",
+    }
+
+
+def read_liv_night_counts(night, page=None):
+    """Read-only LIV Nightclub totals for `night`.
+
+    Switches to FOOTFALL LLC and uses load_events, which reads only the
+    Active list. Does not request any other event tab. Never clicks Add new
+    or Save Guest List. Raises SpeakeasyError (or NotPosted / NotOpen /
+    LoginUnavailable) when the list cannot be read; callers that print a
+    report must show that as unavailable rather than 0.
+    """
+    if page is not None:
+        return _read_liv_on_page(page, night)
+    from playwright.sync_api import sync_playwright
+    import tao_portal
+    with sync_playwright() as playwright:
+        closable, browser_page = tao_portal._browser_page(playwright)
+        browser_page.set_default_timeout(20000)
+        try:
+            return _read_liv_on_page(browser_page, night)
         finally:
             try:
                 closable.close()
