@@ -15,6 +15,12 @@ Jarvis's Daily Guestlist Report by tools/post_daily_report.py so there is
 one post per morning. The scheduled poster can be turned back on with that
 flag; it still posts at most once per night at 6:00 AM America/Phoenix
 (missed slots until 10:00 AM), using the same counting rules.
+
+Jarvis's text includes an "XS and LIV (urvenue)" block. merge_daily_report
+relabels it "XS (urvenue) and LIV (Speakeasy)" and replaces the LIV line
+with counts read from that night's Speakeasy LIV event. The XS line, LIV
+Beach, Encore, and the TAO block are left as Jarvis wrote them. A Speakeasy
+read that fails becomes "LIV: unavailable (...)" rather than a false 0.
 """
 from collections import OrderedDict
 from datetime import datetime, timedelta
@@ -248,12 +254,113 @@ def render_venue_section(totals, *, include_names=True):
     return '\n'.join(lines).rstrip() + '\n'
 
 
-def merge_daily_report(jarvis_text, jobs, night=None, now=None, *, include_names=True):
-    """Jarvis's morning text plus the previous night's venue section."""
+# Jarvis writes this block from UrVenue. LIV moved to Speakeasy on Dec 11 2026.
+_XS_LIV_HEADING = re.compile(
+    r'^(?P<indent>[ \t]*)XS and LIV\s*\(\s*urvenue(?:\.me)?\s*\)\s+for\s+(?P<when>\S.*?)\s*:\s*$',
+    re.I,
+)
+_COUNT_LINE = re.compile(
+    r'^(?:XS|LIV Beach|LIV|Encore(?: Beach Club)?(?: At Night)?|EBC(?: Night)?)\s*:',
+    re.I,
+)
+_LIV_LINE = re.compile(r'^LIV\s*:', re.I)
+_LIV_BEACH_LINE = re.compile(r'^LIV\s+Beach\s*:', re.I)
+
+
+def xs_liv_section_present(text):
+    """True when Jarvis's report still has the UrVenue XS and LIV block."""
+    return any(_XS_LIV_HEADING.match(line.strip('\r\n')) for line in str(text or '').splitlines())
+
+
+def format_liv_counts(liv):
+    """`LIV: 4|0`, `LIV: 4|n/a`, or `LIV: unavailable (reason)`.
+
+    A failed read is never printed as 0. The reason is a short phrase with
+    no parentheses, so the line stays one pair of parens.
+    """
+    if not liv or not liv.get('ok'):
+        reason = str((liv or {}).get('reason') or 'Speakeasy guest list could not be read')
+        reason = re.sub(r'\s+', ' ', reason).replace('(', '').replace(')', '').strip()
+        if not reason:
+            reason = 'Speakeasy guest list could not be read'
+        if len(reason) > 80:
+            reason = reason[:77].rstrip() + '...'
+        return f'LIV: unavailable ({reason})'
+    try:
+        guests = int(liv.get('guests') or 0)
+    except (TypeError, ValueError):
+        guests = 0
+    checked = liv.get('checked_in')
+    if checked is None:
+        return f'LIV: {guests}|n/a'
+    try:
+        checked = int(checked)
+    except (TypeError, ValueError):
+        return f'LIV: {guests}|n/a'
+    return f'LIV: {guests}|{checked}'
+
+
+def _line_ending(line):
+    if line.endswith('\r\n'):
+        return '\r\n'
+    if line.endswith('\n'):
+        return '\n'
+    return ''
+
+
+def rewrite_xs_liv_section(text, liv):
+    """Relabel the XS/LIV block and replace only the LIV count line.
+
+    XS stays on the UrVenue figure already in the text. LIV Beach, Encore,
+    and every line outside this block (including TAO) are unchanged. `liv`
+    None leaves the text alone.
+    """
+    text = str(text or '')
+    if liv is None or not xs_liv_section_present(text):
+        return text
+    lines = text.splitlines(keepends=True)
+    out = []
+    i = 0
+    while i < len(lines):
+        raw = lines[i]
+        match = _XS_LIV_HEADING.match(raw.strip('\r\n'))
+        if not match:
+            out.append(raw)
+            i += 1
+            continue
+        ending = _line_ending(raw) or '\n'
+        when = match.group('when').strip()
+        out.append(f"{match.group('indent')}XS (urvenue) and LIV (Speakeasy) for {when}:{ending}")
+        i += 1
+        replaced = False
+        while i < len(lines):
+            row = lines[i]
+            stripped = row.strip()
+            if not stripped or not _COUNT_LINE.match(stripped):
+                break
+            if _LIV_LINE.match(stripped) and not _LIV_BEACH_LINE.match(stripped):
+                row_ending = _line_ending(row) or '\n'
+                indent = re.match(r'^[ \t]*', row).group(0)
+                out.append(f'{indent}{format_liv_counts(liv)}{row_ending}')
+                replaced = True
+            else:
+                out.append(row)
+            i += 1
+        if not replaced:
+            out.append(format_liv_counts(liv) + '\n')
+    return ''.join(out)
+
+
+def merge_daily_report(jarvis_text, jobs, night=None, now=None, *, include_names=True, liv=None):
+    """Jarvis's morning text plus the previous night's venue section.
+
+    When `liv` is a Speakeasy result, the XS/LIV block's LIV line is replaced
+    and the heading no longer says LIV is from urvenue. XS and TAO stay.
+    """
     now = time.time() if now is None else now
     night = night or previous_night(now)
+    body = rewrite_xs_liv_section(str(jarvis_text or ''), liv).rstrip()
     section = render_venue_section(tonight_totals(jobs, night), include_names=include_names)
-    body = str(jarvis_text or '').rstrip()
     text = (body + '\n\n' + section) if body else section
     return sanitize(text)
 
@@ -447,4 +554,5 @@ __all__ = ['DailyReporter', 'build', 'render', 'render_venue_section',
            'short_guest_name', 'tonight_totals', 'scheduled_post_enabled',
            'previous_night', 'REPORT_TITLE', 'VENUE_SECTION_HEADING',
            'DEFAULT_CHANNEL', 'ENABLED_ENV', 'make_channel_poster',
-           'report_channel', 'report_night']
+           'report_channel', 'report_night', 'xs_liv_section_present',
+           'format_liv_counts', 'rewrite_xs_liv_section']
