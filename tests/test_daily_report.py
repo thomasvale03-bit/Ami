@@ -714,8 +714,8 @@ class LivSpeakeasySectionTest(unittest.TestCase):
         day = datetime(2026, 12, 13, tzinfo=PHX).date()
         text = dr.merge_daily_report(
             SUN_REPORT, [], night=day,
-            liv={'ok': False, 'reason': 'no Active LIV event'})
-        self.assertIn('LIV: unavailable (no Active LIV event)', text)
+            liv={'ok': False, 'reason': 'no longer on Speakeasy Active list'})
+        self.assertIn('LIV: unavailable (no longer on Speakeasy Active list)', text)
         self.assertNotIn('LIV: 0|', text)
         self.assertIn('XS: 0|n/a', text)
         self.assertIn('Tom: 63|0', text)
@@ -857,8 +857,8 @@ class LivSpeakeasySectionTest(unittest.TestCase):
         # Injected loader so no browser starts.
         self.assertEqual(mod.liv_line('2026-12-13', loader=fake), 'LIV: 4|0')
         self.assertEqual(seen, ['2026-12-13'])
-        self.assertEqual(mod.liv_line('2026-12-13', loader=lambda n: {'ok': False, 'reason': 'no Active LIV event'}),
-                         'LIV: unavailable (no Active LIV event)')
+        self.assertEqual(mod.liv_line('2026-12-13', loader=lambda n: {'ok': False, 'reason': 'no longer on Speakeasy Active list'}),
+                         'LIV: unavailable (no longer on Speakeasy Active list)')
 
     def test_missing_speakeasy_login_is_unavailable_and_does_not_launch(self):
         import importlib.util
@@ -869,6 +869,8 @@ class LivSpeakeasySectionTest(unittest.TestCase):
         env = {k: v for k, v in os.environ.items()
                if k not in ('SPEAKEASY_EMAIL', 'SPEAKEASY_PASSWORD',
                             'SPEAKEASY_ALLOW_SESSION_ONLY', 'AMYI_WEBHOOK_URL')}
+        # Point at a missing env file so the box worker's login is not loaded.
+        env['AMY_WORKER_ENV_FILE'] = os.path.join(tempfile.gettempdir(), 'no-such-amy-worker.env')
         with mock.patch.dict(os.environ, env, clear=True):
             import speakeasy
             with mock.patch.object(speakeasy, 'read_liv_night_counts',
@@ -896,3 +898,44 @@ class AppHookTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SpeakeasyEnvSetupTest(unittest.TestCase):
+    def _mod(self, name):
+        import importlib.util
+        script = Path(__file__).resolve().parents[1] / 'tools' / 'post_daily_report.py'
+        spec = importlib.util.spec_from_file_location(name, script)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_env_file_fills_missing_names_and_keeps_existing(self):
+        mod = self._mod('post_daily_report_envfile')
+        with tempfile.TemporaryDirectory() as d:
+            env_path = os.path.join(d, 'amy-worker.env')
+            Path(env_path).write_text("# comment\nSPEAKEASY_EMAIL=from-file\nexport SPEAKEASY_PASSWORD='pw-file'\nOTHER=x\n")
+            with mock.patch.dict(os.environ, {'SPEAKEASY_EMAIL': 'already-set'}, clear=True):
+                mod.prepare_speakeasy_env(env_file=env_path, cdp_url='http://127.0.0.1:9')
+                self.assertEqual(os.environ['SPEAKEASY_EMAIL'], 'already-set')
+                self.assertEqual(os.environ['SPEAKEASY_PASSWORD'], 'pw-file')
+                self.assertNotIn('AMY_BROWSER_CDP_URL', os.environ)
+
+    def test_cdp_used_only_when_worker_chrome_answers(self):
+        mod = self._mod('post_daily_report_cdp')
+        with tempfile.TemporaryDirectory() as d:
+            missing = os.path.join(d, 'none.env')
+            with mock.patch.dict(os.environ, {}, clear=True):
+                mod.prepare_speakeasy_env(env_file=missing, cdp_url='http://127.0.0.1:9')
+                self.assertNotIn('AMY_BROWSER_CDP_URL', os.environ)
+
+            class Resp:
+                status = 200
+                def __enter__(self):
+                    return self
+                def __exit__(self, *a):
+                    return False
+
+            with mock.patch.dict(os.environ, {}, clear=True), \
+                    mock.patch('urllib.request.urlopen', lambda *a, **k: Resp()):
+                mod.prepare_speakeasy_env(env_file=missing, cdp_url='http://127.0.0.1:9335')
+                self.assertEqual(os.environ['AMY_BROWSER_CDP_URL'], 'http://127.0.0.1:9335')

@@ -1319,7 +1319,7 @@ def test_missing_active_liv_event_does_not_open_other_tabs(monkeypatch):
     assert page.gotos == [speakeasy.event_manager_url("active")]
     for tab in speakeasy.OTHER_EVENT_TABS:
         assert speakeasy.event_manager_url(tab) not in page.gotos
-    assert speakeasy.report_failure_reason(speakeasy.NotPosted("no event")) == "no Active LIV event"
+    assert speakeasy.report_failure_reason(speakeasy.NotPosted("no event")) == "no longer on Speakeasy Active list"
     assert "password" not in speakeasy.report_failure_reason(speakeasy.LoginUnavailable("x"))
 
 
@@ -1327,3 +1327,47 @@ def test_failure_reasons_do_not_include_the_exception_text():
     reason = speakeasy.report_failure_reason(speakeasy.SpeakeasyError("password=hunter2 token=abc"))
     assert reason == "Speakeasy guest list could not be read"
     assert "hunter2" not in reason and "token" not in reason
+
+
+def test_report_read_logs_in_from_a_blank_cdp_tab(monkeypatch):
+    """A new tab in the worker's Chrome over CDP starts at about:blank."""
+    logins = []
+
+    def fake_login(page):
+        logins.append(page.url)
+        page.url = "https://manager.spkeasy.com/event-manager?tab=active"
+
+    monkeypatch.setattr(speakeasy, "_login", fake_login)
+    monkeypatch.setattr(speakeasy, "ensure_footfall", lambda page, org=None: "FOOTFALL LLC")
+    monkeypatch.setattr(speakeasy, "open_guest_list", lambda page, event, night: page.url)
+    monkeypatch.setattr(speakeasy, "collect_guest_list_counts",
+                        lambda page: {"guests": 4, "checked_in": 0, "rows": 2})
+    page = HarvestPage([KNOLL_ROW])
+    page.url = "about:blank"
+    out = speakeasy.read_liv_night_counts(date(2026, 12, 13), page=page)
+    assert logins == ["about:blank"]
+    assert out["guests"] == 4 and out["checked_in"] == 0
+    assert page.gotos == [speakeasy.event_manager_url("active")]
+
+
+def test_report_read_skips_login_when_already_on_speakeasy(monkeypatch):
+    monkeypatch.setattr(speakeasy, "_login",
+                        lambda page: (_ for _ in ()).throw(AssertionError("already signed in")))
+    monkeypatch.setattr(speakeasy, "ensure_footfall", lambda page, org=None: "FOOTFALL LLC")
+    monkeypatch.setattr(speakeasy, "open_guest_list", lambda page, event, night: page.url)
+    monkeypatch.setattr(speakeasy, "collect_guest_list_counts",
+                        lambda page: {"guests": 4, "checked_in": 0, "rows": 2})
+    page = HarvestPage([KNOLL_ROW])
+    page.url = "https://manager.spkeasy.com/event-manager?tab=active"
+    assert speakeasy.read_liv_night_counts(date(2026, 12, 13), page=page)["guests"] == 4
+
+
+def test_night_off_active_list_says_no_longer_on_active(monkeypatch):
+    monkeypatch.setattr(speakeasy, "ensure_footfall", lambda page, org=None: "FOOTFALL LLC")
+    page = HarvestPage([MON_ROW])
+    page.url = "https://manager.spkeasy.com/event-manager?tab=active"
+    with pytest.raises(speakeasy.NotPosted):
+        speakeasy.read_liv_night_counts(date(2026, 12, 13), page=page)
+    assert speakeasy.report_failure_reason(speakeasy.NotPosted("gone")) == "no longer on Speakeasy Active list"
+    for tab in speakeasy.OTHER_EVENT_TABS:
+        assert speakeasy.event_manager_url(tab) not in page.gotos

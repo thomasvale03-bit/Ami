@@ -1545,7 +1545,7 @@ def report_failure_reason(exc):
     if isinstance(exc, LoginUnavailable):
         return "Speakeasy login unavailable"
     if isinstance(exc, NotPosted):
-        return "no Active LIV event"
+        return "no longer on Speakeasy Active list"
     if isinstance(exc, NotOpen):
         return "LIV event is not open"
     msg = str(exc or "")
@@ -1565,8 +1565,11 @@ def _read_liv_on_page(page, night):
     venue = "LIV Nightclub"
     if isinstance(night, str):
         night = date.fromisoformat(night[:10])
+    # A fresh tab (the worker's plain Chrome over CDP opens one at
+    # about:blank) is not signed in yet, so log in unless the tab is already
+    # on Speakeasy Manager past /login. _login leaves a saved session alone.
     url = getattr(page, "url", "") or ""
-    if "/login" in url or not url:
+    if "manager.spkeasy.com" not in url or "/login" in url:
         _login(page)
     org = ensure_footfall(page)
     # allow_closed: the report runs the morning after, and a list can still
