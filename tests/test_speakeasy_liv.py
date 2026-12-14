@@ -4,6 +4,7 @@ XS Nightclub, Encore Beach Club and Encore Beach Club At Night stay on urvenue.
 Nothing is submitted before Save Guest List. A save we cannot confirm raises
 SubmissionUncertain and is not retried.
 """
+import inspect
 import json
 import re
 from datetime import date
@@ -1167,3 +1168,162 @@ def test_speakeasy_confirmation_keeps_gold_ticket_without_team_bcc():
     old_mail = worker_emails.guest_email(request, [old])
     assert "<!-- Ticket-in banner -->" in old_mail["html"]
     assert "bcc" not in old_mail
+
+
+KNOLL_ROWS = (
+    "Yeyman De La Rosa 2 (0m, 2f) (0m, 0f)\n"
+    "ava hammond 2 (0m, 2f) (0m, 0f)\n"
+)
+
+
+def test_knolldoll_guest_list_sums_the_check_in_column():
+    """Sun Dec 13 2026: two parties of 2, Check In (0m, 0f) on each row."""
+    parsed = speakeasy.parse_guest_list_text(KNOLL_ROWS)
+    assert parsed == {"guests": 4, "checked_in": 0, "rows": 2}
+    partial = speakeasy.parse_guest_list_text(
+        "Sam Example 3 (1m, 2f) (1m, 0f)\nAlex 3 (1m, 1f) (0m, 1f)\n")
+    # Leading number is the party size, so unisex in 3 (1m, 1f) counts.
+    assert partial["guests"] == 6
+    assert partial["checked_in"] == 2
+
+
+def test_guest_list_without_check_in_column_does_not_invent_zero():
+    parsed = speakeasy.parse_guest_list_text("Yeyman De La Rosa 2 (0m, 2f)\n")
+    assert parsed["guests"] == 2 and parsed["checked_in"] is None
+
+
+class _SnapPage:
+    def __init__(self, snaps):
+        self.snaps = list(snaps)
+        self.i = 0
+        self.scrolls = 0
+
+    def evaluate(self, script):
+        if script == speakeasy._SCROLL_GUEST_LIST_JS:
+            self.scrolls += 1
+            self.i = min(self.i + 1, len(self.snaps) - 1)
+            return True
+        return self.snaps[self.i]
+
+    def wait_for_timeout(self, ms):
+        pass
+
+    def locator(self, sel):
+        raise AssertionError("snapshot page should not read body text")
+
+
+def test_collect_reads_check_in_cells_and_does_not_click():
+    page = _SnapPage([{
+        "headers": ["Guests", "Check In", "Check In Time"],
+        "rows": [
+            "Yeyman De La Rosa 2 (0m, 2f) (0m, 0f)",
+            "ava hammond 2 (0m, 2f) (0m, 0f)",
+        ],
+        "total": 4,
+        "checkins": [0, 0],
+        "atEnd": True,
+    }])
+    counts = speakeasy.collect_guest_list_counts(page)
+    assert counts["guests"] == 4 and counts["checked_in"] == 0
+    assert page.scrolls == 0
+
+
+def test_collect_uses_footer_when_the_virtual_list_hides_rows():
+    page = _SnapPage([{
+        "headers": ["Guests", "Check In"],
+        "rows": ["Yeyman De La Rosa 2 (0m, 2f) (0m, 0f)"],
+        "total": 4,
+        "checkins": [0, 0],
+        "atEnd": True,
+    }])
+    counts = speakeasy.collect_guest_list_counts(page)
+    assert counts["guests"] == 4 and counts["checked_in"] == 0
+
+
+def test_collect_scrolls_until_every_row_is_mounted():
+    page = _SnapPage([
+        {"headers": ["Check In"], "rows": ["Yeyman De La Rosa 2 (0m, 2f) (0m, 0f)"],
+         "total": 4, "checkins": [0, 0], "atEnd": False},
+        {"headers": ["Check In"], "rows": [
+            "Yeyman De La Rosa 2 (0m, 2f) (0m, 0f)",
+            "ava hammond 2 (0m, 2f) (1m, 1f)",
+         ], "total": 4, "checkins": [1, 1], "atEnd": True},
+    ])
+    counts = speakeasy.collect_guest_list_counts(page)
+    assert page.scrolls == 1
+    assert counts["guests"] == 4 and counts["checked_in"] == 2
+
+
+def test_collect_refuses_a_page_with_no_check_in_column():
+    page = _SnapPage([{"headers": ["Notes"], "rows": [], "total": None, "checkins": [], "atEnd": True}])
+
+    class _Body:
+        def inner_text(self):
+            return "Add new\nNo guests yet"
+
+    page.locator = lambda sel: _Body()
+    with pytest.raises(speakeasy.SpeakeasyError, match="Check In column"):
+        speakeasy.collect_guest_list_counts(page)
+
+
+def test_report_read_uses_footfall_and_only_the_active_list(monkeypatch):
+    monkeypatch.setattr(speakeasy, "ensure_footfall", lambda page, org=None: "FOOTFALL LLC")
+    monkeypatch.setattr(speakeasy, "open_guest_list", lambda page, event, night: page.url)
+    monkeypatch.setattr(speakeasy, "collect_guest_list_counts",
+                        lambda page: {"guests": 4, "checked_in": 0, "rows": 2})
+    page = HarvestPage([KNOLL_ROW])
+    page.url = "https://manager.spkeasy.com/event-manager?tab=active"
+    out = speakeasy.read_liv_night_counts(date(2026, 12, 13), page=page)
+    assert out["ok"] is True
+    assert out["guests"] == 4 and out["checked_in"] == 0
+    assert out["event"] == "Knolldoll"
+    assert out["org"] == "FOOTFALL LLC"
+    assert out["tab"] == "active"
+    active = speakeasy.event_manager_url("active")
+    assert page.gotos == [active]
+    for tab in speakeasy.OTHER_EVENT_TABS:
+        assert speakeasy.event_manager_url(tab) not in page.gotos
+    for fn in (speakeasy.collect_guest_list_counts, speakeasy._read_liv_on_page):
+        src = inspect.getsource(fn)
+        assert "Add new" not in src and "Save Guest List" not in src
+    assert "load_events" in inspect.getsource(speakeasy._read_liv_on_page)
+
+
+def test_report_still_counts_an_active_event_marked_ended(monkeypatch):
+    """The morning after, the row can say Ended and still sit on Active."""
+    ended = "Knolldoll / Ended / Sun, Dec 13, 2026 / 10:30 PM PST / LIV Las Vegas"
+    card = speakeasy.parse_event_row(ended)
+    assert card["status"] == "closed" and card["date"] == "2026-12-13"
+    with pytest.raises(speakeasy.NotOpen):
+        speakeasy.choose_event([card], "LIV Nightclub", date(2026, 12, 13))
+    picked = speakeasy.choose_event([card], "LIV Nightclub", date(2026, 12, 13), allow_closed=True)
+    assert picked["name"] == "Knolldoll"
+    monkeypatch.setattr(speakeasy, "ensure_footfall", lambda page, org=None: "FOOTFALL LLC")
+    monkeypatch.setattr(speakeasy, "open_guest_list", lambda page, event, night: page.url)
+    monkeypatch.setattr(speakeasy, "collect_guest_list_counts",
+                        lambda page: {"guests": 4, "checked_in": 0, "rows": 2})
+    page = HarvestPage([ended])
+    page.url = "https://manager.spkeasy.com/event-manager?tab=active"
+    out = speakeasy.read_liv_night_counts(date(2026, 12, 13), page=page)
+    assert out["guests"] == 4 and out["checked_in"] == 0
+    assert out["event"] == "Knolldoll"
+    assert page.gotos == [speakeasy.event_manager_url("active")]
+
+
+def test_missing_active_liv_event_does_not_open_other_tabs(monkeypatch):
+    monkeypatch.setattr(speakeasy, "ensure_footfall", lambda page, org=None: "FOOTFALL LLC")
+    page = HarvestPage([MON_ROW])
+    page.url = "https://manager.spkeasy.com/event-manager?tab=active"
+    with pytest.raises(speakeasy.NotPosted):
+        speakeasy.read_liv_night_counts(date(2026, 12, 13), page=page)
+    assert page.gotos == [speakeasy.event_manager_url("active")]
+    for tab in speakeasy.OTHER_EVENT_TABS:
+        assert speakeasy.event_manager_url(tab) not in page.gotos
+    assert speakeasy.report_failure_reason(speakeasy.NotPosted("no event")) == "no Active LIV event"
+    assert "password" not in speakeasy.report_failure_reason(speakeasy.LoginUnavailable("x"))
+
+
+def test_failure_reasons_do_not_include_the_exception_text():
+    reason = speakeasy.report_failure_reason(speakeasy.SpeakeasyError("password=hunter2 token=abc"))
+    assert reason == "Speakeasy guest list could not be read"
+    assert "hunter2" not in reason and "token" not in reason

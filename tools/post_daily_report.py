@@ -10,6 +10,13 @@ Optional: --date YYYY-MM-DD (default: yesterday America/Phoenix), --channel,
 --dry-run (print the composed message, do not post), --jobs-file (skip the
 live queue). Uses the AMY Worker bot token; never prints it. Queue reads go
 through the box queue client (GET /queue/jobs only).
+
+When the file has an "XS and LIV (urvenue)" block, LIV's guest-list and
+checked-in counts are read from that night's Speakeasy LIV event (FOOTFALL
+LLC, Active events only) and the heading becomes "XS (urvenue) and LIV
+(Speakeasy)". XS stays on the UrVenue number already in the file. If
+Speakeasy cannot be read, the LIV line says unavailable with a short reason
+instead of 0. The read never prints a login, password, or token.
 """
 from __future__ import annotations
 
@@ -29,7 +36,11 @@ if str(ROOT) not in sys.path:
 
 from slack_worker.daily_report import (  # noqa: E402
     DEFAULT_CHANNEL, PHOENIX, merge_daily_report, previous_night, report_channel,
+    xs_liv_section_present,
 )
+
+# Sentinel: compose() reads Speakeasy when the XS/LIV block is present.
+_AUTO_LIV = object()
 
 DEFAULT_QUEUE_CLIENT = '/home/box/agent-data/amy-queue-client/request_client.py'
 DEFAULT_BOT_TOKEN_FILE = '/home/box/agent-data/slack-worker/bot-token'
@@ -116,9 +127,29 @@ def parse_night(value, now=None):
         raise SystemExit(f'invalid --date {value!r}; use YYYY-MM-DD') from None
 
 
-def compose(report_file, jobs, night=None, now=None):
+def load_liv_counts(night):
+    """Read-only Speakeasy LIV totals. Never raises and never logs a secret.
+
+    Missing credentials return unavailable without launching a browser.
+    """
+    try:
+        import speakeasy
+    except Exception:  # noqa: BLE001
+        return {'ok': False, 'reason': 'Speakeasy guest list could not be read'}
+    try:
+        session_only = os.environ.get('SPEAKEASY_ALLOW_SESSION_ONLY', '').lower() == 'true'
+        if not speakeasy.has_credentials() and not session_only:
+            return {'ok': False, 'reason': 'Speakeasy login unavailable'}
+        return speakeasy.read_liv_night_counts(night)
+    except Exception as exc:  # noqa: BLE001
+        return {'ok': False, 'reason': speakeasy.report_failure_reason(exc)}
+
+
+def compose(report_file, jobs, night=None, now=None, liv=_AUTO_LIV):
     text = Path(report_file).read_text() if report_file else ''
-    return merge_daily_report(text, jobs, night=night, now=now)
+    if liv is _AUTO_LIV:
+        liv = load_liv_counts(night) if xs_liv_section_present(text) else None
+    return merge_daily_report(text, jobs, night=night, now=now, liv=liv)
 
 
 def main(argv=None):
