@@ -19,6 +19,11 @@ PACIFIC = ZoneInfo('America/Los_Angeles')
 NIGHT_END_HOUR = 1
 SCOTTSDALE_REASON = 'Scottsdale door-list venue (no booking integration); on the door list by event date, never TAO'
 HELD_REFS = frozenset({'1a1b3491f8da2fff', '1a1b3778ba3bf808'})
+# Genderless Posh ticket (party 0F/0M) on a tickets-only night. The guest
+# already bought the ticket, so there is no guest-list booking and no
+# "buy tickets" email. Not a manual-review reason.
+TICKETS_ALREADY_PURCHASED = 'Tickets-only night; ticket already purchased, no guest list needed'
+_GENDERLESS_TICKET = "doesn't say female or male"
 
 
 def booking_today(now=None):
@@ -122,11 +127,74 @@ def door_list(s, venue, night):
             'workflow': (venue_cfg.venue_info(canon) or {}).get('provider', 'door_list')}
 
 
+def _action_text(raw):
+    action = raw.get('_action_needed')
+    if isinstance(action, (list, tuple)):
+        return ' '.join(str(part) for part in action)
+    return str(action or '')
+
+
+def purchased_posh_ticket_covers_guest_list(raw):
+    """True when a genderless Posh order is already covered by a ticket.
+
+    The ticket name does not say female or male (party 0F/0M) and every
+    requested venue/night is a tickets-only night for that venue. Those
+    guests already hold a ticket: do not book a guest list, do not send the
+    tickets-only "buy tickets" email, and do not ask the owner to register
+    them. Any known women or men, a guessed recurring date, a non-Posh
+    request, or a venue/night the tickets-only rule does not cover stays on
+    today's review path.
+    """
+    if not isinstance(raw, dict) or raw.get('source') != 'Posh':
+        return False
+    text = _action_text(raw)
+    if _GENDERLESS_TICKET not in text:
+        return False
+    if 'guess' in text.lower() or 'recurring' in text.lower():
+        return False
+    night_rule = str((raw.get('posh') or {}).get('night_rule') or '')
+    if 'guess' in night_rule or night_rule == 'recurring_guess_needs_review':
+        return False
+    try:
+        female = int(raw.get('female_count') or 0)
+        male = int(raw.get('male_count') or 0)
+    except (TypeError, ValueError):
+        return False
+    if female != 0 or male != 0:
+        return False
+    if raw.get('_missing_required'):
+        return False
+    import request_plan
+    if request_plan.plan_problem(raw):
+        return False
+    try:
+        pairs = request_plan.requested_pairs(raw)
+    except (KeyError, TypeError, ValueError):
+        return False
+    if not pairs:
+        return False
+    from config import rules
+    for venue, night in pairs:
+        try:
+            night_date = date.fromisoformat(str(night)[:10])
+        except ValueError:
+            return False
+        if not rules.date_tickets_only(night_date, venue):
+            return False
+    return True
+
+
 def source_policy(ref, raw, today):
     """Preserve source: never silently infer dates or choose a fallback venue."""
     from config import rules
     if ref.split(':')[0] in HELD_REFS or raw.get('form_ref') in HELD_REFS:
         return 'Held Shanequa/Ashley exception; awaiting Thomas decision, no remediation'
+    # Before the generic "do not guess" flag. That flag parks a genderless
+    # Posh ticket as manual at intake, which is before the booking step ever
+    # applies data/date_tickets_only.json. On a night that rule covers, the
+    # guest already bought a ticket and no guest list is needed.
+    if purchased_posh_ticket_covers_guest_list(raw):
+        return TICKETS_ALREADY_PURCHASED
     if raw.get('_missing_required') or raw.get('_action_needed'):
         return 'Source request requires review; do not guess'
     import request_plan
@@ -191,15 +259,25 @@ def enqueue(ref, raw):
                   else 'Existing legacy job requires explicit review; no automatic migration')
         # Preserve the existing ledger row verbatim and expose its review path.
         return store().enqueue(ref, raw, now, reason)
-    row = store().enqueue(ref, raw, now, reason)
+    # A purchased Posh ticket on a tickets-only night is closed here, not
+    # queued and not manual: the booking worker never sees it, so it cannot
+    # send the "buy tickets" email or land in the exemptions summary.
+    state = 'closed' if reason == TICKETS_ALREADY_PURCHASED else None
+    row = store().enqueue(ref, raw, now, reason, state=state)
     # queue_owned goes into the first ledger write. A crash between record()
     # and a later update used to leave status=queued with no queue_owned, and
     # that single row 409s every /queue/claim.
-    status = 'queue:' + row['state']
-    job_tracker.record(ref, guest=raw.get('name', ''), email=raw.get('email', ''),
-                       venue=raw.get('venues', []), dates=[raw.get('start_date', '')],
-                       queue_owned=True, status=status)
-    job_tracker.update(ref, queue_owned=True, status=status)
+    if row.get('state') == 'closed':
+        job_tracker.record(ref, guest=raw.get('name', ''), email=raw.get('email', ''),
+                           venue=raw.get('venues', []), dates=[raw.get('start_date', '')],
+                           queue_owned=True, status='closed', done_at=now)
+        job_tracker.update(ref, queue_owned=True, status='closed', done_at=now)
+    else:
+        status = 'queue:' + row['state']
+        job_tracker.record(ref, guest=raw.get('name', ''), email=raw.get('email', ''),
+                           venue=raw.get('venues', []), dates=[raw.get('start_date', '')],
+                           queue_owned=True, status=status)
+        job_tracker.update(ref, queue_owned=True, status=status)
     return row
 
 
@@ -610,8 +688,10 @@ def handle(method, url, headers, payload, *, s=None, now=None):
             row = s.update(ref, payload.get('claim_token'), payload.get('action'),
                            payload.get('metadata', {}), now, str(payload.get('reason', ''))[:1000])
             import job_tracker
-            job_tracker.update(ref, queue_owned=True, status='done' if row['state'] == 'done' else 'queue:' + row['state'],
-                               done_at=now if row['state'] == 'done' else None)
+            terminal = row['state'] in ('done', 'closed')
+            job_tracker.update(ref, queue_owned=True,
+                               status=row['state'] if terminal else 'queue:' + row['state'],
+                               done_at=now if terminal else None)
             if payload.get('action') in ('complete', 'manual', 'uncertain') and row['state'] in (
                     'done', 'manual', 'submission_uncertain'):
                 _dispatch_alert(s, ref, now)

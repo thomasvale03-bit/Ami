@@ -1384,13 +1384,19 @@ def _handle_message(service, message_id, dry_run, labels, allowlist=None):
         raw = posh.parse_signup(message_id, body)
         if posh_webhook.is_webhook_signup(body):
             raw["posh"]["via"] = "webhook"
-            if posh_webhook.needs_review(body) and not raw.get("_action_needed"):
-                raw["_action_needed"] = (
-                    f"Posh recurring event: Posh only sent the series start "
-                    f"({raw['posh'].get('event_start')}), and the real date of this order's event "
-                    f"could not be looked up, so the night ({raw.get('start_date')}) is a guess. "
-                    "Not booked automatically.",
-                    "Check the order in Posh for the real night and register this guest manually.")
+            if posh_webhook.needs_review(body):
+                # A guessed recurring date must stay on review even when the
+                # ticket is also genderless. Otherwise a guessed night that
+                # happens to be tickets-only would be closed as if the date
+                # were known.
+                raw["posh"]["night_rule"] = posh_webhook.REVIEW_RULE
+                if not raw.get("_action_needed"):
+                    raw["_action_needed"] = (
+                        f"Posh recurring event: Posh only sent the series start "
+                        f"({raw['posh'].get('event_start')}), and the real date of this order's event "
+                        f"could not be looked up, so the night ({raw.get('start_date')}) is a guess. "
+                        "Not booked automatically.",
+                        "Check the order in Posh for the real night and register this guest manually.")
         order = raw["posh"].get("order_number")
         log.info("%s: source POSH, order %s, event %r, ticket %r", message_id, order or "(none)",
                  raw["posh"].get("event_name"), raw["posh"].get("ticket"))
@@ -1444,6 +1450,13 @@ def _handle_message(service, message_id, dry_run, labels, allowlist=None):
             held_signup_alert(service, message_id, raw, row, since=enqueued_at)
         except Exception:  # noqa: BLE001 - the job is already saved; never fail intake on the alert
             log.exception("%s: held-signup alert failed", message_id)
+        return gmail_client.PROCESSED_LABEL
+
+    if queue_service.purchased_posh_ticket_covers_guest_list(raw):
+        # Queue is off. Still do not email the guest a ticket link or the
+        # team a manual-review alert: they already bought the ticket.
+        log.info("%s: tickets-only night; Posh ticket already purchased, no guest list and no email",
+                 message_id)
         return gmail_client.PROCESSED_LABEL
 
     if raw.get("form_ref") and raw.get("source") != "Posh":
