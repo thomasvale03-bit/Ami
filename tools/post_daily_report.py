@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""Post one morning #generalchat report: Jarvis's text plus last night's venues.
+"""Post one morning #generalchat report: Jarvis's text, with LIV from Speakeasy.
 
 AMYI runs this after Jarvis hands over the Daily Guestlist Report text, so
 there is one post per morning instead of a separate 6:00 AM venue post.
 
   python3 tools/post_daily_report.py --report-file /path/to/jarvis-report.txt
 
-Optional: --date YYYY-MM-DD (default: yesterday America/Phoenix), --channel,
+By default the post is Jarvis's text as written (Tom, Nov 28 2026: no
+"By venue (parties | girls/guys)" section), except that the XS and LIV block
+is rewritten as described below. --with-venues appends the By venue section
+from the queue jobs. Optional: --date YYYY-MM-DD (default: yesterday America/Phoenix), --channel,
 --dry-run (print the composed message, do not post), --jobs-file (skip the
 live queue). Uses the AMY Worker bot token; never prints it. Queue reads go
-through the box queue client (GET /queue/jobs only).
+through the box queue client (GET /queue/jobs only), and only with
+--with-venues.
 
 When the file has an "XS and LIV (urvenue)" block, LIV's guest-list and
 checked-in counts are read from that night's Speakeasy LIV event (FOOTFALL
@@ -36,7 +40,7 @@ if str(ROOT) not in sys.path:
 
 from slack_worker.daily_report import (  # noqa: E402
     DEFAULT_CHANNEL, PHOENIX, merge_daily_report, previous_night, report_channel,
-    xs_liv_section_present,
+    rewrite_xs_liv_section, sanitize, xs_liv_section_present,
 )
 
 # Sentinel: compose() reads Speakeasy when the XS/LIV block is present.
@@ -152,6 +156,19 @@ def compose(report_file, jobs, night=None, now=None, liv=_AUTO_LIV):
     return merge_daily_report(text, jobs, night=night, now=now, liv=liv)
 
 
+def compose_as_written(report_file, night=None, liv=_AUTO_LIV):
+    """Jarvis's text as written, with only the XS/LIV block rewritten.
+
+    No "By venue" section is appended and the queue is not read. The LIV
+    line always comes from Speakeasy when the block is present.
+    """
+    text = Path(report_file).read_text() if report_file else ''
+    if liv is _AUTO_LIV:
+        liv = load_liv_counts(night) if xs_liv_section_present(text) else None
+    body = rewrite_xs_liv_section(text, liv).strip()
+    return (sanitize(body) + '\n') if body else ''
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--report-file', required=True,
@@ -160,6 +177,8 @@ def main(argv=None):
     parser.add_argument('--channel', help='Slack channel id (default #generalchat)')
     parser.add_argument('--jobs-file', help='JSON jobs dump; skip the live queue')
     parser.add_argument('--token-file', help='Bot token file (never printed)')
+    parser.add_argument('--with-venues', action='store_true',
+                        help='Append the By venue section (off by default; Tom Nov 28 2026)')
     parser.add_argument('--dry-run', action='store_true',
                         help='Print the composed message and do not post')
     args = parser.parse_args(argv)
@@ -170,8 +189,11 @@ def main(argv=None):
 
     now = datetime.now(PHOENIX).timestamp()
     night = parse_night(args.date, now)
-    jobs = load_jobs(args.jobs_file)
-    text = compose(report_path, jobs, night=night, now=now)
+    if args.with_venues:
+        jobs = load_jobs(args.jobs_file)
+        text = compose(report_path, jobs, night=night, now=now)
+    else:
+        text = compose_as_written(report_path, night=night)
     channel = (args.channel or report_channel() or DEFAULT_CHANNEL).strip()
     if args.dry_run:
         sys.stdout.write(text if text.endswith('\n') else text + '\n')
