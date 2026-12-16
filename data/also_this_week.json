@@ -1,55 +1,96 @@
 {
- "week_start": "2026-12-08",
- "note": "Verified Dec 9 from TAO ALL VENUE WEEKLY ASSETS Dropbox (Dec 9-15 folder; official Tue-Mon week Dec 8-14). No separate Daylife lineup this week. OMNIA Tue Dec 15 Rob Guson is next week and left out. Picks are removed automatically.",
- "nights": [
-  {
-   "date": "2026-12-09",
-   "events": [
-    ["Hakkasan", "R&Bae Wednesdays"],
-    ["Marquee", "lowKEY: L'Core"]
-   ]
-  },
-  {
-   "date": "2026-12-10",
-   "events": [
-    ["TAO", "Worship Thursdays: Maria Romano"],
-    ["Hakkasan", "Eric D-Lux"]
-   ]
-  },
-  {
-   "date": "2026-12-11",
-   "events": [
-    ["OMNIA", "Twinsick"],
-    ["Marquee", "Beatbreaker"],
-    ["Hakkasan", "DJ Five"],
-    ["TAO", "Joe Maz"],
-    ["Marquee Dayclub Dome", "Bimbo Jones"]
-   ]
-  },
-  {
-   "date": "2026-12-12",
-   "events": [
-    ["Marquee", "Ne-Yo"],
-    ["OMNIA", "Alesso"],
-    ["TAO", "Beatbreaker"],
-    ["Hakkasan", "Justin Credible"],
-    ["Marquee Dayclub Dome", "Discip"],
-    ["LAVO Party Brunch", "Naughty List"]
-   ]
-  },
-  {
-   "date": "2026-12-13",
-   "events": [
-    ["OMNIA", "Deseo Latin Sundays: Yo Yolie"],
-    ["TAO", "Ritual Sundays: DJ Brees"],
-    ["Marquee Dayclub Dome", "Poolside Sundays: DJ Puffy"]
-   ]
-  },
-  {
-   "date": "2026-12-14",
-   "events": [
-    ["Marquee", "Marquee Mistletoe: Justin Credible"]
-   ]
-  }
- ]
+  "week_start": "2026-12-15",
+  "note": "Verified Dec 16 from TAO ALL VENUE WEEKLY ASSETS Dropbox (Dec 16-22 weekly lineup + daily flyers). No separate Daylife lineup this week; dayclub tile is the Marquee Dayclub Dome block. OMNIA Tue Dec 22 Mikey Francis is next week and left out. Picks are removed automatically.",
+  "nights": [
+    {
+      "date": "2026-12-16",
+      "events": [
+        [
+          "Hakkasan",
+          "R&Bae Wednesdays w/ DJ Franzen"
+        ],
+        [
+          "Marquee",
+          "lowKEY: Escobar"
+        ]
+      ]
+    },
+    {
+      "date": "2026-12-17",
+      "events": [
+        [
+          "TAO",
+          "Worship Thursdays: Mike Attack"
+        ],
+        [
+          "Hakkasan",
+          "Dre Sinatra"
+        ]
+      ]
+    },
+    {
+      "date": "2026-12-18",
+      "events": [
+        [
+          "TAO",
+          "Buza"
+        ],
+        [
+          "Hakkasan",
+          "E-Rock"
+        ],
+        [
+          "Marquee",
+          "Lema"
+        ],
+        [
+          "Marquee Dayclub Dome",
+          "Kuta & Keon"
+        ]
+      ]
+    },
+    {
+      "date": "2026-12-19",
+      "events": [
+        [
+          "TAO",
+          "Shift"
+        ],
+        [
+          "Hakkasan",
+          "Nitrane"
+        ],
+        [
+          "Marquee Dayclub Dome",
+          "Vice"
+        ]
+      ]
+    },
+    {
+      "date": "2026-12-20",
+      "events": [
+        [
+          "OMNIA",
+          "Deseo Latin Sundays: Yo Yolie"
+        ],
+        [
+          "TAO",
+          "Ritual Sundays: DJ Franzen"
+        ],
+        [
+          "Marquee Dayclub Dome",
+          "Poolside Sundays: DJ Crespo"
+        ]
+      ]
+    },
+    {
+      "date": "2026-12-21",
+      "events": [
+        [
+          "Marquee",
+          "Marquee Mondays: Al Tamar"
+        ]
+      ]
+    }
+  ]
 }

@@ -1,20 +1,20 @@
 {
-  "week_start": "2026-12-08",
+  "week_start": "2026-12-15",
   "picks": [
     {
-      "date": "2026-12-11",
+      "date": "2026-12-18",
       "venue": "OMNIA Nightclub",
-      "artist": "Twinsick"
+      "artist": "Steve Aoki"
     },
     {
-      "date": "2026-12-12",
+      "date": "2026-12-19",
+      "venue": "OMNIA Nightclub",
+      "artist": "Illenium"
+    },
+    {
+      "date": "2026-12-19",
       "venue": "Marquee Nightclub",
-      "artist": "Ne-Yo"
-    },
-    {
-      "date": "2026-12-12",
-      "venue": "OMNIA Nightclub",
-      "artist": "Alesso"
+      "artist": "Mike Attack"
     }
   ]
 }
