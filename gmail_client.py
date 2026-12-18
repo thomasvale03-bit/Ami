@@ -304,9 +304,9 @@ def _parse_confirmation(body, subject="", sent=None):
 
 
 _CONFIRMATION_CACHE = None  # message id -> parsed confirmation (sent mail never changes)
-# v3 records whether the body named a Posh order, so follow-ups can tell
-# Posh confirmations from website ones after a restart.
-_CACHE_VERSION = 3
+# v4 records subject and From, and tags GuestlistGo confirmations so
+# Playmaker follow-ups can skip them after a restart.
+_CACHE_VERSION = 4
 
 
 def _cache_path():
@@ -387,16 +387,21 @@ def _recent_confirmations(service, days, cache):
             out.append(cache[ref["id"]])
             continue
         msg = service.users().messages().get(
-            userId="me", id=ref["id"], format="metadata", metadataHeaders=["To", "Subject"],
+            userId="me", id=ref["id"], format="metadata", metadataHeaders=["To", "Subject", "From"],
         ).execute()
         headers = {h["name"].lower(): h["value"] for h in msg.get("payload", {}).get("headers", [])}
         sent = datetime.fromtimestamp(int(msg.get("internalDate", "0")) / 1000, tz=timezone.utc).date()
         _msg, body = get_plain_text_body(service, ref["id"])  # returns (message, text)
-        first_name, venues, last_night = _parse_confirmation(body, headers.get("subject", ""), sent)
+        subj = headers.get("subject", "")
+        frm = headers.get("from", "")
+        first_name, venues, last_night = _parse_confirmation(body, subj, sent)
         item = {"id": ref["id"], "to": headers.get("to", ""),
                 "first_name": first_name, "venues": venues, "last_night": last_night,
-                "_v": _CACHE_VERSION}
-        if re.search(r"Posh order\s*:", body or "", re.I):
+                "subject": subj, "from": frm, "_v": _CACHE_VERSION}
+        blob = f"{subj}\n{frm}\n{body or ''}".lower()
+        if "guestlistgo" in blob or "confirmations@guestlistgo.me" in blob:
+            item["source"] = "guestlistgo"
+        elif re.search(r"Posh order\s*:", body or "", re.I):
             item["source"] = "posh"
             item["posh"] = True
         cache[ref["id"]] = item
@@ -413,9 +418,12 @@ def _recent_confirmations(service, days, cache):
                 "first_name": entry.get("first_name") or "",
                 "venues": list(entry.get("venues") or []),
                 "last_night": ln,
+                "subject": entry.get("subject") or "",
             }
             if entry.get("source"):
                 item["source"] = str(entry["source"]).strip().lower()
+            if "guestlistgo" in (entry.get("subject") or "").lower():
+                item["source"] = "guestlistgo"
             if item.get("source") == "posh":
                 item["posh"] = True
             out.append(item)

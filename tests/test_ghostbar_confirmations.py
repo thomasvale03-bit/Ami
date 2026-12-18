@@ -199,7 +199,7 @@ def test_guestlistgo_signup_is_guestlistgo_branded(tmp_path):
     for want in ("MUST SHOW THIS AT THE DOOR!", "GUESTLISTGO GUEST LIST", "CONFIRMED on the GuestlistGo guest list",
                  "9 PM to 1 AM", "All free", "dress code will be enforced",
                  "Show this email at the door with your ID.", "subject to capacity",
-                 "Questions? Just reply to this email."):
+                 "Questions? Email info@guestlistgo.me"):
         assert want in guest["text"], want
     assert "You're on the GuestlistGo guest list for Ghostbar Rooftop Lounge." in guest["html"]
     assert team["to"] == "team@playmakerentertainment.com"

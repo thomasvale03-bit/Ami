@@ -239,7 +239,7 @@ def test_guestlistgo_zouk_signup_is_guestlistgo_branded(tmp_path):
     assert not re.search(r"\bpme\b", body)
     for want in ("MUST SHOW THIS AT THE DOOR!", "GUESTLISTGO GUEST LIST", "Friday 11/27 James Hype",
                  "Show this email at the door with your ID.", "subject to capacity",
-                 "Questions? Just reply to this email."):
+                 "Questions? Email info@guestlistgo.me"):
         assert want in guest["text"], want
     _no_confirmation_block(guest)
     assert "guestlistgo.me" in guest["html"]

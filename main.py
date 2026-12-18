@@ -163,10 +163,6 @@ def handle_scottsdale_request(service, message_id, raw, dry_run):
     if dry_run:
         log.info("[dry run] would send Scottsdale confirmation to %s: %s", email, subject)
         return None
-    if is_guestlistgo(raw):
-        log.info("%s: GuestlistGo Scottsdale sign-up; Playmaker confirmation skipped", message_id)
-        _close_stuck_email_only(message_id, confirmed=False)
-        return gmail_client.PROCESSED_LABEL
 
     order_id = (raw.get("posh") or {}).get("order_number") or ""
     import posh_guest_pause
@@ -203,16 +199,20 @@ def handle_scottsdale_request(service, message_id, raw, dry_run):
     sent_ok = False
     if email and not guest_held:
         try:
-            sent_ok = bool(_send_branded_or_gmail(
-                service,
-                f"amy-scottsdale-{order_id or message_id}@playmakerentertainment.com",
-                email,
-                subject,
-                guest_text,
-                html,
-                dedupe_query=guest_dq,
-                source=mail_source,
-            ))
+            if is_guestlistgo(raw):
+                sent_ok = bool(_send_guestlistgo(
+                    service, email, subject, guest_text, html, dedupe_query=guest_dq))
+            else:
+                sent_ok = bool(_send_branded_or_gmail(
+                    service,
+                    f"amy-scottsdale-{order_id or message_id}@playmakerentertainment.com",
+                    email,
+                    subject,
+                    guest_text,
+                    html,
+                    dedupe_query=guest_dq,
+                    source=mail_source,
+                ))
         except Exception:
             log.exception("%s: Scottsdale confirmation send raised", message_id)
             sent_ok = False
@@ -900,11 +900,50 @@ def concierge_on():
 
 
 def is_guestlistgo(raw):
-    """GuestlistGo website sign-up (source guestlistgo / Promoter GuestlistGo).
-    Guest-facing mail for these must be GuestlistGo-branded and never mention
-    Playmaker; until confirmations@guestlistgo.me exists Amy sends the guest
-    nothing (team/AMYI flow unchanged)."""
-    return (raw or {}).get("source") == "guestlistgo"
+    """GuestlistGo sign-up (source, brand, or promoter GuestlistGo).
+
+    Guest-facing mail is GuestlistGo-branded and sent from
+    confirmations@guestlistgo.me. Team and AMYI mail is unchanged.
+    """
+    import worker_emails
+    return worker_emails.hold_brand(raw) == "guestlistgo"
+
+
+def _is_guestlistgo_followup(conf):
+    """True when this confirmation belongs to a GuestlistGo guest.
+
+    Playmaker's 7-day follow-up is Playmaker-branded, so it must not go out
+    for a GuestlistGo confirmation.
+    """
+    conf = conf or {}
+    if str(conf.get("source") or "").strip().lower() == "guestlistgo":
+        return True
+    blob = " ".join(str(conf.get(k) or "") for k in ("subject", "from")).lower()
+    return "guestlistgo" in blob or "confirmations@guestlistgo.me" in blob
+
+
+def _send_guestlistgo(service, to, subject, text, html, dedupe_query=None):
+    """Send one GuestlistGo guest confirmation. No team@ cc or bcc."""
+    import posh_webhook
+    import worker_emails
+    subject, text, html = worker_emails.rebrand_guestlistgo_message(subject, text, html)
+    if not dedupe_query or 'subject:"' in dedupe_query:
+        dedupe_query = f'to:{to} subject:"{subject}" newer_than:7d'
+    payload = {
+        "to": to,
+        "subject": subject,
+        "text": text,
+        "html": html,
+        "dedupe_query": dedupe_query,
+        "from": worker_emails.GUESTLISTGO_FROM,
+        "source": "guestlistgo",
+    }
+    code, res = posh_webhook.send_branded(service, payload)
+    if code == 200 and isinstance(res, dict) and (res.get("sent") or res.get("duplicate")):
+        return True
+    if code == 200 and isinstance(res, str) and "duplicate" in res.lower():
+        return True
+    return False
 
 
 def guest_confirmation_on():
@@ -1021,8 +1060,13 @@ def concierge_handoff(service, message_id, raw, dry_run):
 
     import posh_guest_pause
     if is_guestlistgo(raw):
-        log.info("%s: GuestlistGo sign-up; Playmaker guest confirmation not sent "
-                 "(GuestlistGo-branded sender not set up yet)", message_id)
+        if guest_confirmation_on():
+            _send_guestlistgo(
+                service, request["email"], gsub, gbody, ghtml,
+                dedupe_query=f'to:{request["email"]} subject:"{gsub}" newer_than:3d')
+        else:
+            log.info("%s: immediate guest confirmation off (AMY_GUEST_CONFIRMATION); "
+                     "guest hears after sign-up", message_id)
     elif posh_guest_pause.guest_suppressed(raw):
         log.info("%s: Posh guest confirmation paused (%s); team notice still sent",
                  message_id, posh_guest_pause.ENV)
@@ -1152,7 +1196,9 @@ def send_signup_links(service, message_id, raw, dry_run):
         return None
 
     if is_guestlistgo(raw):
-        log.info("%s: GuestlistGo sign-up; Playmaker guest links email not sent", message_id)
+        _send_guestlistgo(
+            service, request["email"], subject, body, None,
+            dedupe_query=f'to:{request["email"]} subject:"{subject}" newer_than:7d')
         return gmail_client.PROCESSED_LABEL
     import posh_guest_pause
     if posh_guest_pause.guest_suppressed(raw):
@@ -1619,7 +1665,9 @@ def _handle_message(service, message_id, dry_run, labels, allowlist=None):
             print(email["subject"])
             print(email["body"])
         elif is_guestlistgo(raw):
-            log.info("%s: GuestlistGo sign-up; Playmaker confirmation not sent", message_id)
+            _send_guestlistgo(
+                service, request["email"], email["subject"], email["body"], email.get("html"),
+                dedupe_query=f'to:{request["email"]} subject:"{email["subject"]}"')
         else:
             import posh_guest_pause
             if posh_guest_pause.guest_suppressed(raw):
@@ -1710,6 +1758,9 @@ def send_follow_ups(service, mode, allowlist=None, today=None, store=None):
                 "first_name": conf.get("first_name") or "",
                 "venues": list(conf.get("venues") or []),
                 "last_night": last_night,
+                "source": conf.get("source") or "",
+                "subject": conf.get("subject") or "",
+                "from": conf.get("from") or "",
             }
         else:
             cur = merged[address]
@@ -1721,6 +1772,9 @@ def send_follow_ups(service, mode, allowlist=None, today=None, store=None):
             if last_night > cur["last_night"]:
                 cur["last_night"] = last_night
                 cur["id"] = conf["id"]
+                cur["source"] = conf.get("source") or ""
+                cur["subject"] = conf.get("subject") or ""
+                cur["from"] = conf.get("from") or ""
                 if conf.get("venues"):
                     cur["venues"] = list(conf["venues"]) + [v for v in cur["venues"] if v not in conf["venues"]]
     for address, conf in merged.items():
@@ -1733,6 +1787,9 @@ def send_follow_ups(service, mode, allowlist=None, today=None, store=None):
             continue
         if email_suppression.is_suppressed(address):
             log.info("Follow-up skipped for %s: previously rejected or bounced", address)
+            continue
+        if _is_guestlistgo_followup(conf):
+            log.info("Follow-up skipped for %s: GuestlistGo guest", address)
             continue
         try:
             blocked = marketing_blocked(service, address, store)

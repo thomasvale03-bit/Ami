@@ -133,7 +133,7 @@ def test_guestlistgo_hold_email_is_guestlistgo_branded():
     req = {"first_name": "Gia", "email": "g@example.invalid", "start_date": "2026-12-04",
            "end_date": "2026-12-04", "female_count": 2, "male_count": 0}
     p = worker_emails.hold_email("r", {"source": "guestlistgo"}, req, [("OMNIA Nightclub", "2026-12-04", "unposted")])
-    assert p["from"] == "confirmations@guestlistgo.me" and p["bcc"] == TEAM
+    assert p["from"] == "confirmations@guestlistgo.me" and "bcc" not in p and "cc" not in p
     assert "playmaker" not in (p["text"] + p["html"]).lower()
     assert "GuestlistGo" in p["text"]
 

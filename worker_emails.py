@@ -16,6 +16,8 @@ from templates.emails import CAPACITY_LINE
 TEAM_TO = rules.PLAYMAKER_EMAIL
 # Never route guest-list mail to these (Thomas, Nov 8 2026: no Jarvis).
 BLOCKED_RECIPIENTS = frozenset({"infojarvis@mail.grokbot.com"})
+GUESTLISTGO_FROM = "confirmations@guestlistgo.me"
+GUESTLISTGO_CONTACT = "Questions? Email info@guestlistgo.me"
 
 
 # Thomas (Nov 21 2026): guest emails never promise line-jumping of any kind.
@@ -52,12 +54,14 @@ def _party(female, male):
     return " and ".join(parts) or "0 guests"
 
 
-def guest_subject(start, end):
-    return f"You're on the Playmaker Entertainment guest list for {date_label(start, end)}"
+def guest_subject(start, end, brand="playmaker"):
+    name = "GuestlistGo" if brand == "guestlistgo" else "Playmaker Entertainment"
+    return f"You're on the {name} guest list for {date_label(start, end)}"
 
 
-def drais_guest_subject(start, end):
-    return f"You're on the list: Drai's After Hours — Playmaker Entertainment ({date_label(start, end)})"
+def drais_guest_subject(start, end, brand="playmaker"):
+    name = "GuestlistGo" if brand == "guestlistgo" else "Playmaker Entertainment"
+    return f"You're on the list: Drai's After Hours — {name} ({date_label(start, end)})"
 
 
 UPDATE_NOTE = "Updated confirmation: this adds your newest booking to anything we sent you before. All orders listed stay active."
@@ -483,9 +487,116 @@ def _card_event(b):
     return " \u00b7 ".join(x for x in (event, when) if x) or b.get("event")
 
 
-def guest_email(request, bookings, update=False, pending=None):
+_INTERNAL_REF_RE = re.compile(r"\b(?:SPK|UV)-[A-Za-z0-9]+\b", re.I)
+_GUESTLISTGO_LEAK_RE = re.compile(
+    r"playmaker|thomas\s+vale|tom\s+vale|virtual\s+promoter|\bpromoters?\b|see you in vegas|\bteam@",
+    re.I)
+
+
+def _strip_internal_refs(body):
+    """Guest-facing GuestlistGo copy never shows SPK- / UV- refs."""
+    body = re.sub(r"\s*(?:—|-)\s*Order ID (?:SPK|UV)-[A-Za-z0-9]+\b", "", body or "", flags=re.I)
+    body = re.sub(r"Order ID (?:SPK|UV)-[A-Za-z0-9]+\b", "on the guest list", body, flags=re.I)
+    return _INTERNAL_REF_RE.sub("", body)
+
+
+def _guestlistgo_visible(subject, text, html):
+    blob = f"{subject or ''}\n{text or ''}\n{html or ''}"
+    blob = re.sub(r"""href\s*=\s*["'][^"']*["']""", "", blob, flags=re.I)
+    blob = html_emails._URL_FIND.sub("", blob)
+    return blob
+
+
+def assert_guestlistgo_guest_copy(subject, text, html, require_capacity=True):
+    """GuestlistGo guest mail: no Playmaker, no promoter wording, no internal refs."""
+    visible = _guestlistgo_visible(subject, text, html)
+    leak = _GUESTLISTGO_LEAK_RE.search(visible)
+    if leak:
+        raise ValueError(f"GuestlistGo guest email mentions {leak.group(0)!r}")
+    ref = _INTERNAL_REF_RE.search(visible)
+    if ref:
+        raise ValueError(f"GuestlistGo guest email shows internal ref {ref.group(0)}")
+    if require_capacity and "subject to capacity" not in f"{text or ''}\n{html or ''}".lower():
+        raise ValueError("GuestlistGo confirmation must say subject to capacity")
+    joined = f"{subject or ''}\n{text or ''}\n{html or ''}".lower()
+    if "info@playmakerentertainment.com" in joined or "see you in vegas" in joined:
+        raise ValueError("GuestlistGo guest email still carries Playmaker contact or Vegas sign-off")
+
+
+def finish_guestlistgo_payload(payload, require_capacity=True):
+    """Sender, no team@ cc/bcc, and a last leak check."""
+    payload = dict(payload)
+    payload["from"] = GUESTLISTGO_FROM
+    payload.pop("cc", None)
+    payload.pop("bcc", None)
+    payload["subject"] = _strip_internal_refs(payload.get("subject") or "")
+    payload["text"] = _strip_internal_refs(payload.get("text") or "")
+    if payload.get("html"):
+        payload["html"] = _strip_internal_refs(payload["html"])
+    assert_guestlistgo_guest_copy(payload.get("subject"), payload.get("text"), payload.get("html"),
+                                  require_capacity=require_capacity)
+    return payload
+
+
+def _gg_plain(text):
+    """Plain-text Playmaker confirmation -> GuestlistGo, leaving URLs alone."""
+    lines = []
+    for line in (text or "").splitlines():
+        low = line.lower()
+        if "instagram.com/playmaker" in low or "@playmaker.entertainment" in low:
+            continue
+        if low.strip().startswith("tag ") and "instagram" in low:
+            continue
+        lines.append(line)
+    shielded, urls = html_emails._shield_urls("\n".join(lines))
+    out = html_emails._guestlistgo_phrases(shielded)
+    out = html_emails._restore_urls(out, urls)
+    out = re.sub(r"\n{3,}", "\n\n", out).strip()
+    if "subject to capacity" not in out.lower():
+        out += "\n\n" + CAPACITY_LINE
+    if html_emails.GUESTLISTGO_TAGLINE.lower() not in out.lower():
+        out += "\n\n" + html_emails.GUESTLISTGO_TAGLINE
+    if not out.rstrip().endswith("GuestlistGo"):
+        out += "\n\nGuestlistGo"
+    return out
+
+
+def _gg_subject(subject):
+    subject = (subject or "").replace("Playmaker Entertainment", "GuestlistGo")
+    return subject.replace("Playmaker", "GuestlistGo")
+
+
+def rebrand_guestlistgo_message(subject, text, html=None):
+    """Turn a Playmaker guest confirmation into a GuestlistGo one.
+
+    Used by the Gmail intake paths (Scottsdale, concierge, signup links,
+    consolidated confirmation) now that confirmations@guestlistgo.me can send.
+    """
+    subject = _gg_subject(subject)
+    text = _gg_plain(text)
+    if html:
+        html = html_emails.apply_guestlistgo_chrome(html)
+    else:
+        html = html_emails.wrap_guestlistgo_text(subject, text)
+    assert_guestlistgo_guest_copy(subject, text, html, require_capacity=True)
+    return subject, text, html
+
+
+def _liv_for_guestlistgo(text):
+    if not text:
+        return text
+    text = text.replace("TOM\u2019s V (PME) GUESTLIST", "GUESTLISTGO GUEST LIST")
+    text = text.replace("(Footfall promoter)\n", "")
+    return text.replace("*U R on TOM Vale (PME) guestlist", "*U R on the GuestlistGo guest list")
+
+
+def guest_email(request, bookings, update=False, pending=None, raw=None):
     """bookings: [{venue, date, event, event_time, order_id}] (TAO only).
-    pending: [(venue, iso)] nights of this request not bookable yet."""
+    pending: [(venue, iso)] nights of this request not bookable yet.
+    raw: the intake record. GuestlistGo sign-ups (hold_brand) get GuestlistGo
+    branding and confirmations@guestlistgo.me instead of Playmaker."""
+    gg = hold_brand(raw) == "guestlistgo"
+    brand = "guestlistgo" if gg else "playmaker"
     first = request.get("first_name") or "there"
     waiting = pending_note(pending)
     label = date_label(request["start_date"], request["end_date"])
@@ -495,11 +606,13 @@ def guest_email(request, bookings, update=False, pending=None):
         import liv_rules
         rules = liv_rules.load()  # read at send time: Tom edits it weekly
     liv_text = urvenue_note(bookings, rules)
+    if gg:
+        liv_text = _liv_for_guestlistgo(liv_text)
     ticket_top = (ticket_in_text() + "\n\n") if liv_text else ""
     lines = []
     for b in sorted(bookings, key=lambda b: (b["date"], b["venue"])):
         event = (b.get("event") or "").strip()
-        if _platform_list(b) or is_tao_no_order(b):
+        if _platform_list(b) or is_tao_no_order(b) or (gg and _INTERNAL_REF_RE.search(order_label(b) or "")):
             show = ", ".join(x for x in (event, (b.get("event_time") or "").strip()) if x)
             inner = f"{show} — on the guest list" if show else "on the guest list"
         else:
@@ -510,11 +623,13 @@ def guest_email(request, bookings, update=False, pending=None):
     reroutes = [html_emails.reroute_notice(b["fallback_from"], b["venue"])
                 for b in sorted(bookings, key=lambda b: (b["date"], b["venue"]))
                 if b.get("fallback") and b.get("fallback_from")]
+    who = "GuestlistGo" if gg else "Playmaker Entertainment"
+    contact = GUESTLISTGO_CONTACT if gg else "Questions? Email info@playmakerentertainment.com"
     text = "\n\n".join([
         f"Hi {first},",
         ticket_top + ((UPDATE_NOTE + "\n\n") if update else "")
         + (("\n".join(dict.fromkeys(reroutes)) + "\n\n") if reroutes else "")
-        + "You're on the Playmaker Entertainment guest list. Here's what you're set for:\n" + "\n".join(lines)
+        + f"You're on the {who} guest list. Here's what you're set for:\n" + "\n".join(lines)
         + "\n\n" + CAPACITY_LINE
         + (("\n\n" + split_note(bookings)) if split_note(bookings) else "")
         + (("\n\n" + waiting) if waiting else "")
@@ -522,8 +637,8 @@ def guest_email(request, bookings, update=False, pending=None):
         + (("\n\n" + liv_text) if liv_text else ""),
         "Arrive early and bring a valid, government-issued 21+ photo ID. Guest-list admission is "
         "subject to each venue's rules, dress code, and capacity.",
-        "Questions? Email info@playmakerentertainment.com",
-        "Playmaker Entertainment",
+        contact,
+        who,
     ])
     rows = [(html_emails._short_date(b["date"]), b["venue"], _card_event(b))
             for b in sorted(bookings, key=lambda b: (b["date"], b["venue"]))]
@@ -534,15 +649,20 @@ def guest_email(request, bookings, update=False, pending=None):
         fallback_nights=fallback_nights or None,
         fallback_headline=" ".join(dict.fromkeys(reroutes)) or None)
     html = _urvenue_html(html, bookings, request["email"], rules)
-    subject = guest_subject(request["start_date"], request["end_date"])
+    if gg:
+        names = _names([b["venue"] for b in bookings if b.get("venue")])
+        html = html_emails.apply_guestlistgo_chrome(html, venue_name=names or None)
+    subject = guest_subject(request["start_date"], request["end_date"], brand)
     if update:
         subject = update_subject(subject, bookings)
     for body in (text, html):
         if LINE_PRIORITY_RE.search(body):
             raise ValueError("Guest confirmation must not promise line-jumping")
-    # Thomas, Dec 3 2026: no team@ BCC on "You're on the Playmaker Entertainment guest list" emails.
+    # Thomas, Dec 3 2026: no team@ BCC on guest-list confirmation emails.
     payload = {"to": request["email"], "subject": subject, "text": text, "html": html,
                "dedupe_query": f'to:{request["email"]} subject:"{subject}"'}
+    if gg:
+        return finish_guestlistgo_payload(payload)
     return payload
 
 
@@ -651,33 +771,73 @@ Tag us on IG so we can repost your story: @playmaker.entertainment"""
 DRAIS_VENUE = "Drai's After Hours"
 
 
-def _drais_html(first, nights, party):
+DRAIS_GG_TEXT = """GUESTLISTGO GUEST LIST
+Drai's After Hours @ Vanderpump Hotel - doors open at 1 AM
+Free champagne for ladies, 1-2 AM
+Ladies: FREE until 3 AM
+Guys: FREE until 3 AM with an even ratio (at least one girl per guy)
+Reduced cover after 3 AM
+At the door, tell them you're on the GuestlistGo guest list, and bring a valid 21+ photo ID.
+Your night. Your list."""
+
+DRAIS_GG_DETAILS = """<tr><td align="center" style="padding:0 32px 8px 32px;font-family:Inter,Helvetica,Arial,sans-serif;font-size:13px;letter-spacing:3px;color:#D4AF37;font-weight:800;background-color:#000000;" bgcolor="#000000">&#9660; SHOW THIS AT THE DOOR &#9660;</td></tr>
+<tr><td style="padding:0 32px 24px 32px;background-color:#000000;background-image:linear-gradient(#000000,#000000);" bgcolor="#000000">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:3px solid #D4AF37;border-radius:10px;background-color:#111111;background-image:linear-gradient(#111111,#111111);" bgcolor="#111111">
+<tr><td style="padding:22px 24px;font-family:Inter,Helvetica,Arial,sans-serif;color:#F5F5F5;font-size:15px;line-height:24px;">
+<p style="margin:0 0 14px 0;font-family:'Playfair Display',Georgia,serif;font-size:28px;line-height:34px;color:#D4AF37;font-weight:800;letter-spacing:2px;">GUESTLISTGO GUEST LIST</p>
+<p style="margin:0 0 10px 0;"><strong style="color:#D4AF37;">Drai&rsquo;s After Hours</strong> @ Vanderpump Hotel &middot; Doors open at 1 AM</p>
+<p style="margin:0;">&#127870; Free champagne for ladies, 1&ndash;2 AM</p>
+<p style="margin:0;">Ladies: <strong>FREE until 3 AM</strong></p>
+<p style="margin:0;">Guys: <strong>FREE until 3 AM</strong> with an even ratio (at least one girl per guy)</p>
+<p style="margin:0 0 14px 0;">Reduced cover after 3 AM</p>
+<p style="margin:0;">At the door, tell them you&rsquo;re on the <strong style="color:#D4AF37;">GuestlistGo guest list</strong>, and bring a valid 21+ photo ID.</p>
+<p style="margin:12px 0 0 0;">Your night. Your list.</p>
+</td></tr></table>
+</td></tr>
+"""
+
+
+def _drais_html(first, nights, party, brand="playmaker"):
     page = html_emails.render_confirmation(first, nights, party)
     a, b = page.index("<!-- How to get passes -->"), page.index("<!-- Before you go -->")
-    page = page[:a] + html_emails._read("partials/drais_details.html") + page[b:]
+    details = DRAIS_GG_DETAILS if brand == "guestlistgo" else html_emails._read("partials/drais_details.html")
+    page = page[:a] + details + page[b:]
+    page = page.replace("Follow the steps to grab your passes before you head out.", "Arrive before 3 AM.")
+    if brand == "guestlistgo":
+        return html_emails.apply_guestlistgo_chrome(page, venue_name="Drai's After Hours")
     page = (page.replace("https://booketing.com/microsite/pme/", "https://speakeasygo.com/ms/playmaker")
-                .replace("Book a VIP Table", "Tickets &amp; VIP Tables")
-                .replace("Follow the steps to grab your passes before you head out.", "Arrive before 3 AM."))
+                .replace("Book a VIP Table", "Tickets &amp; VIP Tables"))
     return page
 
 
-def drais_guest_email(request, bookings):
+def drais_guest_email(request, bookings, raw=None):
+    gg = hold_brand(raw) == "guestlistgo"
+    brand = "guestlistgo" if gg else "playmaker"
     first = request.get("first_name") or "there"
     nights = [(html_emails._short_date(b["date"]), DRAIS_VENUE, None)
               for b in sorted(bookings, key=lambda b: b["date"])]
-    text = (f"Hi {first},\n\nYou're on the list for:\n" + "\n".join(f"{d} - {v}" for d, v, _ in nights)
-            + "\n\n" + CAPACITY_LINE
-            + "\n\n" + DRAIS_TEXT + "\n\nTickets & VIP Tables: https://speakeasygo.com/ms/playmaker"
-            "\n\nQuestions? Email info@playmakerentertainment.com\n\nPlaymaker Entertainment")
-    html = _drais_html(first, nights, html_emails.party_size(request["female_count"], request["male_count"]))
+    night_lines = "\n".join(f"{d} - {v}" for d, v, _ in nights)
+    if gg:
+        text = (f"Hi {first},\n\nYou're on the list for:\n" + night_lines
+                + "\n\n" + CAPACITY_LINE
+                + "\n\n" + DRAIS_GG_TEXT
+                + "\n\n" + GUESTLISTGO_CONTACT + "\n\nGuestlistGo")
+    else:
+        text = (f"Hi {first},\n\nYou're on the list for:\n" + night_lines
+                + "\n\n" + CAPACITY_LINE
+                + "\n\n" + DRAIS_TEXT + "\n\nTickets & VIP Tables: https://speakeasygo.com/ms/playmaker"
+                "\n\nQuestions? Email info@playmakerentertainment.com\n\nPlaymaker Entertainment")
+    html = _drais_html(first, nights, html_emails.party_size(request["female_count"], request["male_count"]), brand)
     for body in (html, text):
         low = body.lower()
         if LINE_PRIORITY_RE.search(body) or "discount" in low:
             raise ValueError("Drai's email must not promise line-jumping or discounts")
-    subject = drais_guest_subject(request["start_date"], request["end_date"])
+    subject = drais_guest_subject(request["start_date"], request["end_date"], brand)
     # Thomas, Dec 3 2026: no team@ BCC on "You're on the list:" guest emails.
     payload = {"to": request["email"], "subject": subject, "text": text, "html": html,
                "dedupe_query": f'to:{request["email"]} subject:"{subject}"'}
+    if gg:
+        return finish_guestlistgo_payload(payload)
     return payload
 
 
@@ -921,26 +1081,11 @@ def _zouk_door_html(lines):
 
 
 def _zouk_brand_html(page, brand, venue_name=ZOUK_VENUE):
-    """Swap the PME template's brand pieces for GuestlistGo (logo, title,
-    preheader, sign-off, footer) and drop the PME VIP block."""
+    """Swap the PME template's brand pieces for GuestlistGo (logo, purple
+    palette, sign-off, footer) and drop the PME VIP block."""
     if brand != "guestlistgo":
         return page
-    b = html_emails.HOLD_BRANDS["guestlistgo"]
-    a = page.index("    <!-- Logo -->")
-    z = page.index("    <!-- Hero -->")
-    page = page[:a] + "    <!-- Logo -->\n" + b["logo"] + "\n\n" + page[z:]
-    a = page.index("    <!-- Optional VIP upsell")
-    z = page.index("    <!-- Sign-off -->")
-    page = page[:a] + page[z:]
-    page = page.replace("You're on the list | Playmaker Entertainment", "You're on the list | GuestlistGo")
-    page = page.replace("You're on the Playmaker guest list. Here's how to get your passes for the night.",
-                        f"You're on the GuestlistGo guest list for {venue_name}.")
-    page = page.replace(">Playmaker Entertainment</p>", ">GuestlistGo</p>")
-    a = page.index("    <!-- Footer -->")
-    fa = page.index(">", page.index("<td", a)) + 1
-    fz = page.index("<span", fa)
-    page = page[:fa] + "\n      " + b["footer"] + "<br>\n      " + page[fz:]
-    return page
+    return html_emails.apply_guestlistgo_chrome(page, venue_name=venue_name)
 
 
 def door_guest_email(key, request, bookings, raw=None, pending=None):
@@ -988,7 +1133,7 @@ def door_guest_email(key, request, bookings, raw=None, pending=None):
         SHOW_EMAIL if door_rows else "",
         tao_note,
         DOOR_ADMISSION,
-        "Questions? Just reply to this email." if gg else "Questions? Email info@playmakerentertainment.com",
+        GUESTLISTGO_CONTACT if gg else "Questions? Email info@playmakerentertainment.com",
         "GuestlistGo" if gg else "Playmaker Entertainment",
     ] if x)
     night_rows = [(html_emails._short_date(b["date"]), b["venue"] if not is_door_row(b, key) else vname,
@@ -1029,7 +1174,7 @@ def door_guest_email(key, request, bookings, raw=None, pending=None):
     payload = {"to": request["email"], "subject": subject, "text": text, "html": html,
                "dedupe_query": f'to:{request["email"]} subject:"{subject}"'}
     if gg:
-        payload["from"] = GUESTLISTGO_FROM
+        return finish_guestlistgo_payload(payload)
     return payload
 
 
@@ -1129,9 +1274,6 @@ HOLD_SUBJECT_STATUS = {
     "access_code": "access code needed",
     "closed": "list not open yet",
 }
-GUESTLISTGO_FROM = "confirmations@guestlistgo.me"
-
-
 def is_nye(iso):
     d = date.fromisoformat(iso)
     return d.month == 12 and d.day == 31
@@ -1236,7 +1378,7 @@ def tickets_only_email(raw, request, items):
         raise ValueError("tickets_only_email requires at least one night")
     brand = hold_brand(raw)
     name = "GuestlistGo" if brand == "guestlistgo" else "Playmaker Entertainment"
-    contact = ("Questions? Just reply to this email." if brand == "guestlistgo"
+    contact = (GUESTLISTGO_CONTACT if brand == "guestlistgo"
                else "Questions? Email info@playmakerentertainment.com")
     first = request.get("first_name") or "there"
     dates = sorted({i["date"] for i in items})
@@ -1347,10 +1489,10 @@ def tickets_only_email(raw, request, items):
             raise ValueError("GuestlistGo tickets-only email must not mention Playmaker")
     payload = {"to": request["email"], "subject": subject, "text": text_body, "html": html,
                "dedupe_query": f'to:{request["email"]} subject:"{subject}"'}
+    if brand == "guestlistgo":
+        return finish_guestlistgo_payload(payload, require_capacity=False)
     if request["email"].strip().lower() != TEAM_TO.lower():
         payload["bcc"] = TEAM_TO
-    if brand == "guestlistgo":
-        payload["from"] = GUESTLISTGO_FROM
     return payload
 
 def hold_brand(raw):
@@ -1372,7 +1514,7 @@ def hold_email(ref, raw, request, held, update=False, booked=False):
     held = sorted({(v, n, k if k in HOLD_KINDS else "unposted") for v, n, k in held}, key=lambda x: (x[1], x[0]))
     brand = hold_brand(raw)
     name = "GuestlistGo" if brand == "guestlistgo" else "Playmaker Entertainment"
-    contact = ("Questions? Just reply to this email." if brand == "guestlistgo"
+    contact = (GUESTLISTGO_CONTACT if brand == "guestlistgo"
                else "Questions? Email info@playmakerentertainment.com")
     first = request.get("first_name") or "there"
     label = date_label(request["start_date"], request["end_date"])
@@ -1425,8 +1567,9 @@ def hold_email(ref, raw, request, held, update=False, booked=False):
             raise ValueError("GuestlistGo hold email must not mention Playmaker")
     payload = {"to": request["email"], "subject": subject, "text": text, "html": html,
                "dedupe_query": f'to:{request["email"]} subject:"{subject}"'}
+    if brand == "guestlistgo":
+        # A hold that already booked nights states capacity. A pure hold does not.
+        return finish_guestlistgo_payload(payload, require_capacity=bool(booked))
     if request["email"].strip().lower() != TEAM_TO.lower():
         payload["bcc"] = TEAM_TO
-    if brand == "guestlistgo":
-        payload["from"] = GUESTLISTGO_FROM
     return payload
