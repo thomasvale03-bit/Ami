@@ -1891,19 +1891,20 @@ class Worker:
             server = {}
         return {**server, **local}
 
-    def _posh_guest_suppressed(self, job, ref, raw, kind):
+    def _posh_guest_suppressed(self, job, ref, raw, kind, clubs=None):
         """True when this guest email must not go out.
 
-        The pause switch suppresses it now. A skip already recorded for this
-        job stays suppressed after the switch is turned off, so it is not
-        back-sent.
+        The pause switch suppresses it now. ``clubs`` is the target of this
+        email (booked venue, held venue, or tickets venue). A skip already
+        recorded for this job stays suppressed after the switch is turned
+        off, so it is not back-sent.
         """
         import posh_guest_pause
         if not posh_guest_pause.is_posh(raw):
             return False
         if self._posh_guest_skips(job, ref).get(kind):
             return True
-        return posh_guest_pause.enabled()
+        return posh_guest_pause.guest_suppressed(raw, clubs=clubs)
 
     def _mark_posh_guest_skip(self, ref, token, kind):
         prior = self.ledger.get(f"{ref}|posh_guest_skips") or {}
@@ -1971,7 +1972,15 @@ class Worker:
             # The guest already got a hold-status email for this request: the
             # confirmation for the night(s) that booked is an "Updated:" one.
             payloads["guest"] = dict(build(True))["guest"]
-        suppress_guest = self._posh_guest_suppressed(job, ref, raw, "confirmation")
+        # The email names the booked club (and any night still waiting), not
+        # the club the guest originally asked for when a fallback moved them.
+        clubs = [r.get("venue") for r in rows if r.get("venue")]
+        for item in pending or []:
+            venue = item[0] if isinstance(item, (list, tuple)) and item else item
+            if venue:
+                clubs.append(venue)
+        suppress_guest = self._posh_guest_suppressed(
+            job, ref, raw, "confirmation", clubs=clubs or None)
         receipts = []
         for kind in ("guest", "team"):
             payload = self._stamp_source(payloads[kind], raw)
@@ -2121,7 +2130,14 @@ class Worker:
             payload = self._stamp_source(worker_emails.tickets_only_email(raw, request, send_items), raw)
             if not worker_emails.allowed_recipient(payload["to"]):
                 return None
-            if self._posh_guest_suppressed(job, ref, raw, "confirmation"):
+            ticket_clubs = []
+            for item in send_items:
+                if not isinstance(item, dict):
+                    continue
+                for key in ("requested_venue", "ticket_venue"):
+                    if item.get(key):
+                        ticket_clubs.append(item[key])
+            if self._posh_guest_suppressed(job, ref, raw, "confirmation", clubs=ticket_clubs or None):
                 return self._pause_tickets_only(job, ref, token, raw, prior, payload, notified, send_items)
             code, body = self.api.send_branded({**payload, "report_prior": True})
             result = (body or {}).get("result") if isinstance(body, dict) else None
@@ -2161,7 +2177,10 @@ class Worker:
             import posh_guest_pause
             from rules_engine import normalize_guest_request
             sig = worker_emails.hold_signature(held)
-            if posh_guest_pause.guest_suppressed(raw):
+            # The hold email is about the venue that is actually on hold
+            # (the target), which can differ from the club first requested.
+            held_clubs = [venue for venue, _night, _kind in held if venue]
+            if posh_guest_pause.guest_suppressed(raw, clubs=held_clubs or None):
                 prior = self._hold_marker(job, ref)
                 if prior.get("rejected"):
                     return None
