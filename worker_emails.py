@@ -1354,11 +1354,8 @@ def tickets_only_email(raw, request, items):
     return payload
 
 def hold_brand(raw):
-    raw = raw or {}
-    if raw.get("source") == "guestlistgo" or (raw.get("promoter") or "").replace(" ", "").lower() == "guestlistgo" \
-            or (raw.get("brand") or "").lower() == "guestlistgo":
-        return "guestlistgo"
-    return "playmaker"
+    from worker_brand import job_brand
+    return job_brand(raw)
 
 
 def hold_signature(held):

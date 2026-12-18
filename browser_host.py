@@ -110,6 +110,25 @@ def _session_runtime():
     return os.path.abspath(os.environ.get("AMY_BROWSER_RUNTIME_DIR") or "/tmp/amy-worker-runtime")
 
 
+def _pid_dir():
+    work = os.environ.get("AMY_WORKER_DIR", "").strip()
+    if not work:
+        return None
+    return os.path.dirname(os.path.abspath(work))
+
+
+def _write_pid(name, pid):
+    directory = _pid_dir()
+    if not directory or not pid:
+        return
+    try:
+        os.makedirs(directory, exist_ok=True)
+        with open(os.path.join(directory, name), "w") as handle:
+            handle.write(str(pid))
+    except OSError:
+        log.warning("could not write %s pid file", name)
+
+
 def _stop_session_bus():
     """Stop only the worker's private session bus, never a desktop dbus-daemon."""
     bus = os.path.join(_session_runtime(), "bus")
@@ -144,6 +163,7 @@ def _start_session_bus(env, logf):
         env=env, stdout=logf, stderr=logf,
     )
     _procs.append(proc)
+    _write_pid("dbus.pid", proc.pid)
     deadline = time.time() + 5
     while time.time() < deadline:
         if proc.poll() is not None:
@@ -251,7 +271,9 @@ def start(force=False):
         args.append(f"--proxy-server={proxy}")
     args.append("about:blank")
     logf = _log_file()
-    _procs.append(subprocess.Popen(args, env=env, stdout=logf, stderr=logf))
+    chrome = subprocess.Popen(args, env=env, stdout=logf, stderr=logf)
+    _procs.append(chrome)
+    _write_pid("chrome.pid", chrome.pid)
     url = f"http://127.0.0.1:{port_n}"
     if not _wait(url):
         _stop_tracked()

@@ -283,7 +283,7 @@ class Store:
             out.append(row['ref'])
         return out
 
-    def claim(self, slot, now, *, allow_new, limit=10):
+    def claim(self, slot, now, *, allow_new, limit=10, brand=None, exclude_brands=(), active_only=False):
         """Claim up to `limit` runnable jobs.
 
         Candidates are ordered by soonest source event date (then arrival), so
@@ -292,15 +292,40 @@ class Store:
         manual on the way and do NOT use up the claim: the next runnable job is
         handed out instead. A genderless Posh ticket on a tickets-only night
         is closed instead (already purchased; no booking and no email).
-        `slot=None` (worker mode) records no hourly batch;
-        the single-lane active-job check still prevents double assignment.
+        `slot=None` (worker mode) records no hourly batch.
+
+        With no brand filter there is one execution lane: a second caller gets
+        the same in-flight jobs and does not claim another. With `brand` or
+        `exclude_brands` the lane is per brand. An assigned Playmaker job is
+        not returned to a GuestlistGo claim and does not block one, and the
+        reverse. Jobs outside the filter stay queued for the other worker.
+        `active_only` returns the in-scope assigned jobs (or nothing) and
+        never claims a new job.
         """
+        from worker_brand import batch_slot, in_scope
+        exclude_brands = frozenset(exclude_brands or ())
+        scoped = bool(brand or exclude_brands)
+        slot = batch_slot(slot, brand, exclude_brands)
+
+        def matches(raw):
+            if not scoped:
+                return True
+            if isinstance(raw, str):
+                raw = json.loads(raw)
+            return in_scope(raw, brand, exclude_brands)
+
         with self.connect() as db:
             self.expire(db, now)
-            # One execution lane; a second caller gets the same in-flight jobs.
-            active = db.execute("SELECT * FROM queue_jobs WHERE state IN ('assigned','awaiting_human_verification') ORDER BY created,ref").fetchall()
+            active = db.execute(
+                "SELECT * FROM queue_jobs WHERE state IN ('assigned','awaiting_human_verification') "
+                "ORDER BY created,ref").fetchall()
+            if scoped:
+                active = [row for row in active if matches(row['raw'])]
             if active:
-                return [self.decode(r, token=True) for r in active]
+                # In-scope lane is busy: hand back those jobs only, with tokens.
+                return [self.decode(row, token=True) for row in active]
+            if active_only:
+                return []
             if slot is not None:
                 old = db.execute('SELECT refs FROM queue_batches WHERE slot=?', (slot,)).fetchone()
                 if old:
@@ -319,7 +344,11 @@ class Store:
                 if len(refs) >= limit:
                     break
                 ref = row['ref']
-                reason = source_policy(ref, json.loads(row['raw']), today)
+                raw = json.loads(row['raw'])
+                if not matches(raw):
+                    # Leave the other brand queued. Do not spend the claim.
+                    continue
+                reason = source_policy(ref, raw, today)
                 if reason == TICKETS_ALREADY_PURCHASED:
                     # Already holding a ticket. Close without booking, email,
                     # or a manual-review alert. Do not spend the claim.

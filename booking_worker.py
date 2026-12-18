@@ -109,8 +109,9 @@ class Api:
                 payload = None
             return exc.code, payload
 
-    def claim(self):
-        return self._call("POST", "/queue/claim", {"limit": 1}, self.queue_token)
+    def claim(self, *, active_only=False, limit=1):
+        from worker_brand import claim_payload
+        return self._call("POST", "/queue/claim", claim_payload(limit=limit, active_only=active_only), self.queue_token)
 
     def jobs(self, state="queued", limit=100):
         return self._call("GET", f"/queue/jobs?state={quote(state)}&limit={limit}", None, self.queue_token)
@@ -613,6 +614,12 @@ class Worker:
         # no open fallback), and again only when the hold materially changes.
         self.hold_emails = (os.environ.get("AMY_WORKER_HOLD_EMAIL", "true").lower() not in ("0", "false", "no", "off")
                             if hold_emails is None else hold_emails)
+        from worker_brand import scope_from_env
+        self.brand, self.exclude_brands = scope_from_env()
+
+    def _in_brand_scope(self, raw):
+        from worker_brand import in_scope
+        return in_scope(raw, self.brand, self.exclude_brands)
 
     # -- one cycle --
     def run_once(self):
@@ -630,6 +637,8 @@ class Worker:
         jobs = sorted(body.get("jobs") or [], key=lambda j: ((j.get("raw") or {}).get("start_date") or "9999", j.get("created") or 0))
         for job in jobs:
             raw = job.get("raw") or {}
+            if not self._in_brand_scope(raw):
+                continue
             if queue_service.source_policy(job["ref"], raw, today):
                 continue
             try:
@@ -2495,6 +2504,8 @@ def main(argv=None):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--loop", action="store_true", help="keep running")
+    parser.add_argument("--worker-dir", default=None,
+                        help="state dir for this worker (sets AMY_WORKER_DIR); isolates pid and brand scope")
     parser.add_argument("--mode", choices=("dry-run", "live"), default=None)
     parser.add_argument("--probe", action="store_true",
                         help="only check TAO reachability/Cloudflare from this host, then idle")
@@ -2506,6 +2517,8 @@ def main(argv=None):
                              "('LIV Nightclub' or 'LIV Beach'). LIV switches to FOOTFALL LLC and "
                              "never adds a guest.")
     args = parser.parse_args(argv)
+    if args.worker_dir:
+        os.environ["AMY_WORKER_DIR"] = args.worker_dir
     import browser_host
     browser_host.start()  # no-op unless AMY_BROWSER_LAUNCH=plain
     if args.probe_urvenue:
@@ -2550,7 +2563,8 @@ def main(argv=None):
     work_dir = Path(os.environ.get("AMY_WORKER_DIR", "/data/worker"))
     worker = Worker(Api.from_env(), Ledger(work_dir / "ledger.json"), mode=mode, evidence_dir=work_dir)
     idle = max(int(os.environ.get("AMY_WORKER_IDLE_SECONDS", "120")), 30)
-    log.info("AMY booking worker started in %s mode", mode)
+    log.info("AMY booking worker started in %s mode brand=%s exclude=%s",
+             mode, worker.brand or "", ",".join(sorted(worker.exclude_brands)))
     if mode == "live":
         return live_loop(worker, work_dir, loop=args.loop,
                          monitor=build_monitor(worker, work_dir) if args.loop else None)

@@ -44,8 +44,22 @@ class InProcessApi:
     def _h(self, method, path, body=None):
         return q.handle(method, path, {'Authorization': 'Bearer ' + TOKEN}, body or {}, s=self.store, now=self.now)
 
-    def claim(self):
-        return self._h('POST', '/queue/claim', {'limit': 1})
+    def claim(self, active_only=False, limit=1, **extra):
+        from worker_brand import claim_payload
+        body = claim_payload(limit=limit, active_only=active_only)
+        brand, exclude = extra.get('brand'), extra.get('exclude')
+        if brand or exclude:
+            body.pop('brand', None)
+            body.pop('exclude_brand', None)
+            body.pop('exclude_brands', None)
+            if brand:
+                body['brand'] = brand
+            if exclude:
+                brands = sorted(exclude)
+                body['exclude_brands'] = brands
+                if len(brands) == 1:
+                    body['exclude_brand'] = brands[0]
+        return self._h('POST', '/queue/claim', body)
 
     def jobs(self, state='queued', limit=100):
         return self._h('GET', f'/queue/jobs?state={state}&limit={limit}')

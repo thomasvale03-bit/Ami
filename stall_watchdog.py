@@ -45,6 +45,8 @@ POLL_SECONDS = float(os.environ.get("AMY_WORKER_STALL_POLL", "15"))
 HEARTBEAT_NAME = "run_heartbeat.json"
 EVENTS_NAME = "stall_events.jsonl"
 PHOENIX = timezone(timedelta(hours=-7), "MST")
+# Sentinel: release_worker_lock(only_ref omitted) keeps the historical behavior.
+_MISSING = object()
 
 
 def work_dir(path=None):
@@ -152,28 +154,42 @@ def ledger_for_ref(ledger, ref):
     return booked, submitting, emails
 
 
-def release_worker_lock(lock_dir=None):
-    """Drop a lock held by the booking worker. Never release someone else's lock."""
+def _worker_lock_holder(lock_dir):
     try:
         from tools import browser_lock
     except ImportError:
-        lock_dir = Path(lock_dir or os.environ.get("TAO_LOCK_DIR", "/workspace/.tao_browser.lock"))
-        owner = lock_dir / "owner"
+        directory = Path(lock_dir or os.environ.get("TAO_LOCK_DIR", "/workspace/.tao_browser.lock"))
         try:
-            holder = owner.read_text().splitlines()[0]
+            return directory, (directory / "owner").read_text().splitlines()[0], False
         except (OSError, IndexError):
-            return None
-        if holder.startswith("worker:"):
-            import shutil
-            shutil.rmtree(lock_dir, ignore_errors=True)
-            return holder
-        return None
+            return directory, "", False
     directory = lock_dir or os.environ.get("TAO_LOCK_DIR", browser_lock.LOCK_DIR)
     holder, _ = browser_lock._owner(directory)
-    if holder.startswith("worker:"):
+    return directory, holder, True
+
+
+def release_worker_lock(lock_dir=None, *, only_ref=_MISSING):
+    """Drop a lock held by this booking worker. Never release someone else's lock.
+
+    `only_ref` is the job this worker was booking (the stall heartbeat ref).
+    The shared TAO lock is then released only when its owner is `worker:<that ref>`.
+    A sibling brand's worker, or AMYI's computerUse, keeps the lock. Called with
+    no `only_ref` (older callers and tests), any `worker:` owner is still released.
+    """
+    directory, holder, via_module = _worker_lock_holder(lock_dir)
+    if not holder.startswith("worker:"):
+        return None
+    if only_ref is None:
+        return None
+    if only_ref is not _MISSING and holder != f"worker:{only_ref}":
+        return None
+    if via_module:
+        from tools import browser_lock
         browser_lock.release(holder, lock_dir=directory)
         return holder
-    return None
+    import shutil
+    shutil.rmtree(directory, ignore_errors=True)
+    return holder
 
 
 def request_catch_up(directory):
@@ -243,16 +259,58 @@ def _stall_requeue(api, ref, reason):
     raise RuntimeError("api cannot stall-requeue")
 
 
-def _assigned_with_tokens(api):
-    """Return in-flight assigned jobs with claim tokens, without claiming a new job."""
+def _scope(brand, exclude):
+    """Explicit scope, or this process's AMY_WORKER_BRAND / EXCLUDE_BRANDS."""
+    if brand is _MISSING and exclude is _MISSING:
+        from worker_brand import scope_from_env
+        return scope_from_env()
+    if brand is _MISSING:
+        brand = None
+    if exclude is _MISSING:
+        exclude = ()
+    return brand or None, frozenset(exclude or ())
+
+
+def _in_scope(job, brand, exclude):
+    from worker_brand import in_scope
+    return in_scope((job or {}).get("raw") or {}, brand, exclude)
+
+
+def _assigned_with_tokens(api, *, brand=None, exclude=()):
+    """Return in-flight assigned jobs in this brand lane, with claim tokens.
+
+    Does not claim a new job. An assigned job of the other brand is ignored,
+    so one worker's stall recovery cannot take or requeue the other's booking.
+    """
     code, body = api.jobs("assigned", 100)
     if code != 200 or not (body or {}).get("jobs"):
         return []
-    ccode, cbody = api.claim()
+    assigned = [job for job in (body or {}).get("jobs") or [] if _in_scope(job, brand, exclude)]
+    if not assigned:
+        return []
+    claim = getattr(api, "claim", None)
+    if claim is None:
+        return []
+    kwargs = {"active_only": True}
+    if brand:
+        kwargs["brand"] = brand
+    if exclude:
+        kwargs["exclude"] = exclude
+    try:
+        ccode, cbody = claim(**kwargs)
+    except TypeError:
+        try:
+            ccode, cbody = claim(active_only=True)
+        except TypeError:
+            ccode, cbody = claim()
     if ccode != 200:
         log.warning("stall recover: claim for assigned jobs HTTP %s", ccode)
         return []
-    return (cbody or {}).get("jobs") or []
+    # Only jobs that were already assigned in this lane. A claim that ignored
+    # active_only must not hand a freshly taken job to recovery.
+    wanted = {job.get("ref") for job in assigned}
+    return [job for job in ((cbody or {}).get("jobs") or [])
+            if job.get("ref") in wanted and _in_scope(job, brand, exclude)]
 
 
 def _finish_submitted(worker, job, booked):
@@ -297,10 +355,16 @@ def _finish_submitted(worker, job, booked):
     return "finished"
 
 
-def recover_assigned_jobs(api, ledger, *, worker=None, reason="Stall watchdog: never submitted"):
-    """Requeue unsubmitted assigned jobs; finish submitted ones; never resubmit."""
+def recover_assigned_jobs(api, ledger, *, worker=None, reason="Stall watchdog: never submitted",
+                          brand=_MISSING, exclude=_MISSING):
+    """Requeue unsubmitted assigned jobs in this worker's brand lane.
+
+    Finish submitted ones; never resubmit. Jobs outside the lane are left
+    alone, including a sibling worker's in-flight booking.
+    """
+    brand, exclude = _scope(brand, exclude)
     result = {"requeued": [], "finished": [], "uncertain": [], "left_manual": []}
-    jobs = _assigned_with_tokens(api)
+    jobs = _assigned_with_tokens(api, brand=brand, exclude=exclude)
     for job in jobs:
         ref = job.get("ref")
         token = job.get("claim_token")
@@ -414,7 +478,9 @@ def handle_stall(proc, directory, api, ledger, *, clock=time.time, worker=None, 
     except Exception:  # noqa: BLE001
         log.exception("stall job recovery failed")
     try:
-        release_worker_lock()
+        # Only the lock this stalled worker took (heartbeat ref). The shared
+        # TAO lock stays held when the other brand's worker, or AMYI, owns it.
+        release_worker_lock(only_ref=hb.get("ref"))
     except Exception:  # noqa: BLE001
         log.exception("stall lock release failed")
     chrome_ok = None
@@ -431,11 +497,26 @@ def handle_stall(proc, directory, api, ledger, *, clock=time.time, worker=None, 
     return recovery
 
 
-def _start_worker():
-    return subprocess.Popen(
-        [sys.executable, "booking_worker.py", "--loop"],
-        start_new_session=True,
-    )
+def _pid_path(directory, name):
+    return work_dir(directory).parent / name
+
+
+def write_pid(directory, name, pid):
+    """Record a pid next to this worker's state dir (parent of AMY_WORKER_DIR)."""
+    path = _pid_path(directory, name)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(str(int(pid)))
+    except (OSError, TypeError, ValueError):
+        log.warning("could not write pid file %s", path)
+
+
+def _start_worker(directory=None):
+    cmd = [sys.executable, "booking_worker.py", "--loop"]
+    worker_dir = str(work_dir(directory))
+    # On the command line so the box launcher can stop this worker only.
+    cmd.extend(["--worker-dir", worker_dir])
+    return subprocess.Popen(cmd, start_new_session=True)
 
 
 def supervise(directory=None, *, stall_seconds=None, poll=None, clock=time.time, sleep=time.sleep,
@@ -444,9 +525,11 @@ def supervise(directory=None, *, stall_seconds=None, poll=None, clock=time.time,
     directory = work_dir(directory)
     limit = STALL_SECONDS if stall_seconds is None else stall_seconds
     interval = POLL_SECONDS if poll is None else poll
+    write_pid(directory, "watchdog.pid", os.getpid())
     log.info("Stall watchdog on; will restart after %ss with no pickup progress", limit)
     while True:
-        proc = start_worker()
+        proc = start_worker(directory) if start_worker is _start_worker else start_worker()
+        write_pid(directory, "booking.pid", getattr(proc, "pid", "") or "")
         while proc.poll() is None:
             if is_stalled(directory, now=clock(), stall_seconds=limit):
                 log.warning("Pickup stalled; supervisor is restarting the worker")
@@ -472,9 +555,17 @@ def supervise(directory=None, *, stall_seconds=None, poll=None, clock=time.time,
 def main(argv=None):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     args = list(argv if argv is not None else sys.argv[1:])
+    directory = None
+    if "--worker-dir" in args:
+        index = args.index("--worker-dir")
+        if index + 1 >= len(args):
+            raise SystemExit("usage: stall_watchdog.py --supervise [--worker-dir DIR]")
+        directory = args[index + 1]
+        del args[index:index + 2]
+        os.environ["AMY_WORKER_DIR"] = directory
     if args == ["--supervise"] or not args:
-        return supervise()
-    raise SystemExit("usage: stall_watchdog.py --supervise")
+        return supervise(directory)
+    raise SystemExit("usage: stall_watchdog.py --supervise [--worker-dir DIR]")
 
 
 if __name__ == "__main__":

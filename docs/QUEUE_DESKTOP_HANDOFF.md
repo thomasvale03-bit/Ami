@@ -96,6 +96,14 @@ Never log/store bearer headers in routine prose. Public browser endpoints: NONE.
 - `POST /queue/claim`, body `{"limit": 1}`: claim one or more jobs (max 25).
   Returns full jobs and per-job claim tokens. Begin with limit 1 to avoid claiming
   more work than the desktop can complete in its one-hour lease.
+  Optional brand lane (omit both for the historical single lane, which still
+  returns every in-flight job to whoever claims):
+  `{"limit":1,"brand":"guestlistgo"}` claims only GuestlistGo jobs
+  (`source` / `promoter` / `brand` == guestlistgo).
+  `{"limit":1,"brand":"playmaker"}` or `{"limit":1,"exclude_brand":"guestlistgo"}`
+  claims every other job. An assigned Playmaker job is not returned to a
+  GuestlistGo claim and does not block one. `active_only:true` returns the
+  in-scope assigned jobs and does not claim a new one (stall recovery).
 - `POST /queue/jobs/<URL-encoded-ref>`: body contains `claim_token`, `action`,
   `metadata` and optional actionable `reason` (max 1000 characters).
 
