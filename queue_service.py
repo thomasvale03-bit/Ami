@@ -329,20 +329,44 @@ def is_approved_fallback(record, venue, night, requested_nights, drais):
     return venue in FALLBACK_TARGETS or (record.get('fallback') is True and 'Nightclub' in venue)
 
 
+def _paused_clubs(evidence):
+    """Clubs the guest email was about: booked venues, else tickets venues."""
+    clubs = []
+    for rec in (evidence or {}).get('bookings') or []:
+        if isinstance(rec, dict) and rec.get('venue'):
+            clubs.append(rec['venue'])
+    if clubs:
+        return clubs
+    for item in (evidence or {}).get('tickets_only') or []:
+        if not isinstance(item, dict):
+            continue
+        for key in ('requested_venue', 'ticket_venue'):
+            if item.get(key):
+                clubs.append(item[key])
+    return clubs
+
+
 def posh_guest_receipt_optional(raw, evidence):
     """True when a Posh job may complete without a guest-email receipt.
 
     The booking worker sets posh_guest_email_paused when it deliberately did
-    not email the guest. The env switch alone also allows it, so a server
-    that is paused still accepts the job if the worker and the server disagree
-    for a moment. Website and direct jobs always need the guest receipt.
+    not email the guest. The env switch alone also allows it, for the clubs
+    that switch pauses, so a server that is paused still accepts the job if
+    the worker and the server disagree for a moment. A venue list does not
+    waive the guest receipt for LIV, XS, Drai's, ZOUK, LAVO, or any other
+    club it does not name. Booked venues win over the club originally
+    requested, so a Hakkasan request that was booked at LIV still needs the
+    guest email. Website and direct jobs always need the guest receipt.
     """
     import posh_guest_pause
     if not posh_guest_pause.is_posh(raw):
         return False
     if (evidence or {}).get(posh_guest_pause.EVIDENCE_FLAG) is True:
         return True
-    return posh_guest_pause.enabled()
+    clubs = _paused_clubs(evidence)
+    if clubs:
+        return posh_guest_pause.guest_suppressed(raw, clubs=clubs)
+    return posh_guest_pause.guest_suppressed(raw)
 
 
 def validate_completion(raw, metadata, require_team_receipt=True):

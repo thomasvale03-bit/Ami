@@ -2,6 +2,10 @@
 
 Bookings, team@ mail, and website/direct guests stay on. A confirmation
 skipped while the switch is on is not sent after it is turned off.
+
+``true`` / ``all`` / ``*`` pauses every Posh venue. A club list such as
+``hakkasan,tao,marquee,omnia`` pauses only those clubs. LIV, XS, Drai's,
+ZOUK, LAVO, Scottsdale, and every non-Posh guest still send.
 """
 import os
 from datetime import date, datetime
@@ -37,9 +41,13 @@ def test_switch_is_off_unless_truthy(monkeypatch):
     for value in ("", "0", "false", "no", "off", "FALSE", "maybe"):
         monkeypatch.setenv(pause.ENV, value)
         assert pause.enabled() is False
-    for value in ("1", "true", "yes", "on", "TRUE", "Yes", "ON"):
+    for value in ("1", "true", "yes", "on", "all", "*", "TRUE", "Yes", "ON", "ALL"):
         monkeypatch.setenv(pause.ENV, value)
         assert pause.enabled() is True
+        assert pause.active() is True
+    monkeypatch.setenv(pause.ENV, "maybe")
+    assert pause.enabled() is False
+    assert pause.guest_suppressed({"source": "Posh", "venues": ["Hakkasan Nightclub"]}) is False
 
 
 def test_is_posh_matches_source_or_order_number_only():
@@ -471,3 +479,428 @@ def test_send_branded_gmail_records_explicit_source(monkeypatch):
         code, res = pw.send_branded(g, payload)
     assert code == 200 and res["via"] == "gmail"
     assert recorded == ["posh"]
+
+
+VENUE_LIST = "hakkasan,tao,marquee,omnia"
+
+
+def test_venue_list_matches_named_clubs_only(monkeypatch):
+    monkeypatch.delenv(pause.ENV, raising=False)
+    assert pause.pause_scope() is None
+    assert pause.active() is False
+    monkeypatch.setenv(pause.ENV, "  Hakkasan, TAO , Marquee,Omnia ")
+    assert pause.enabled() is False
+    assert pause.active() is True
+    assert pause.pause_scope() == (("hakkasan",), ("tao",), ("marquee",), ("omnia",))
+    for name in ("Hakkasan", "Hakkasan Nightclub", "TAO", "TAO Nightclub", "TAO Beach",
+                 "TAO Beach Dayclub", "TAO NC", "TAO Dayclub", "Guestlist | TAO Nightclub",
+                 "Marquee", "Marquee Nightclub", "Marquee Dayclub", "OMNIA",
+                 "OMNIA Nightclub", "OMNIA Dayclub", "Playmaker Tuesdays at OMNIA"):
+        assert pause.club_matches(name), name
+        assert pause.guest_suppressed(raw(venues=[name])), name
+    for name in ("LIV", "LIV Nightclub", "LIV Beach", "XS", "XS Nightclub",
+                 "Encore", "Encore Beach Club", "Encore Beach Club At Night",
+                 "Drai's", "Drai's After Hours", "ZOUK", "ZOUK Nightclub", "Ghostbar",
+                 "LAVO", "LAVO Party Brunch", "El Hefe", "Riot House", "Almost Famous",
+                 "Cake Nightclub", "Maya Dayclub", "taoist temple", "Station",
+                 "Delivery Lounge"):
+        assert not pause.club_matches(name), name
+        assert not pause.guest_suppressed(raw(venues=[name])), name
+    # Whole tokens only: "liv" must not hit a longer word, and "tao" must not hit LAVO.
+    assert pause.club_matches("LIV Beach", (("liv",),))
+    assert pause.club_matches("LIV Beach Club", (("liv", "beach"),))
+    assert not pause.club_matches("Delivery Lounge", (("liv",),))
+    assert not pause.club_matches("Oliver Nightclub", (("liv",),))
+    assert not pause.club_matches("LAVO Party Brunch", (("tao",),))
+    assert not pause.club_matches("taoist", (("tao",),))
+    # Non-Posh guests are untouched at the paused clubs.
+    for source in ("website", "direct", "manual", "playmaker"):
+        assert not pause.guest_suppressed(raw(source=source, venues=["Hakkasan Nightclub"]))
+        assert not pause.guest_suppressed(raw(source=source, venues=["TAO Beach Dayclub"]))
+        assert not pause.guest_suppressed(raw(source=source, venues=["OMNIA Nightclub"]))
+    # Every club on the email has to be paused. LIV beside Marquee Dayclub still sends.
+    assert not pause.guest_suppressed(raw(venues=["Hakkasan Nightclub", "LIV Nightclub"]))
+    assert not pause.guest_suppressed(
+        raw(venues=["LIV Nightclub"]), clubs=["LIV Nightclub", "Marquee Dayclub"])
+    assert pause.guest_suppressed(raw(venues=[
+        "Hakkasan Nightclub", "TAO Nightclub", "Marquee Nightclub", "OMNIA Nightclub"]))
+    # Venue change: the booked club decides, not the club first requested.
+    assert not pause.guest_suppressed(raw(venues=["Hakkasan Nightclub"]), clubs=["LIV Nightclub"])
+    assert pause.guest_suppressed(raw(venues=["LIV Nightclub"]), clubs=["TAO Nightclub"])
+    assert pause.guest_suppressed(raw(venues=["XS Nightclub"]), clubs=["TAO Beach Dayclub"])
+    # A nightly plan is the target when the request names more than one club.
+    planned = raw(venues=["Hakkasan Nightclub", "LIV Nightclub"],
+                  itinerary="2026-11-25 LIV Nightclub")
+    assert pause.clubs_of(planned) == ["LIV Nightclub"]
+    assert not pause.guest_suppressed(planned)
+    planned_tao = raw(venues=["LIV Nightclub", "TAO Nightclub"],
+                      itinerary="2026-11-26 TAO NC")
+    assert pause.guest_suppressed(planned_tao)
+    # Blanket still pauses every club. Off pauses none.
+    for value in ("true", "all", "*"):
+        monkeypatch.setenv(pause.ENV, value)
+        assert pause.guest_suppressed(raw(venues=["LIV Beach"]))
+        assert pause.guest_suppressed(raw(venues=["Drai's"]))
+        assert pause.guest_suppressed(raw(venues=["Almost Famous"]))
+    monkeypatch.setenv(pause.ENV, "false")
+    assert not pause.guest_suppressed(raw(venues=["Hakkasan Nightclub"]))
+    assert not pause.guest_suppressed(raw(venues=["OMNIA Dayclub"]))
+
+
+def _run(tmp_path, ref, fields, tao=None):
+    s, api, worker = make(tmp_path, tao=tao)
+    s.enqueue(ref, raw(**fields), NOW)
+    result = worker.run_once()
+    return s, api, worker, result
+
+
+def test_venue_list_pauses_named_posh_clubs_and_books_them(tmp_path, monkeypatch):
+    monkeypatch.setenv(pause.ENV, VENUE_LIST)
+    cases = [
+        ("hak", {"venues": ["Hakkasan Nightclub"]}, None),
+        ("tao", {"venues": ["TAO Nightclub"], "start_date": "2026-11-26", "end_date": "2026-11-26"}, None),
+        ("beach", {"venues": ["TAO Beach Dayclub"], "start_date": "2026-11-26", "end_date": "2026-11-26"}, None),
+        ("mq", {"venues": ["Marquee Nightclub"]}, None),
+        ("mdc", {"venues": ["Marquee Dayclub"]}, FakeTao(dayclubs=True)),
+        ("om", {"venues": ["OMNIA Nightclub"], "start_date": "2026-11-24", "end_date": "2026-11-24"}, None),
+        ("day", {"venues": ["OMNIA Dayclub"], "start_date": "2026-11-24", "end_date": "2026-11-24"}, None),
+    ]
+    for ref, fields, tao in cases:
+        s, api, worker, result = _run(tmp_path, ref, fields, tao=tao)
+        assert result["status"] == "done", (ref, result)
+        assert worker.tao.submits, ref
+        assert _tos(api) == [TEAM], ref
+        assert api.sent[0]["source"] == "posh"
+        evidence = s.get(ref)["metadata"]["evidence"]
+        assert evidence.get("posh_guest_email_paused") is True
+        assert {r["kind"] for r in evidence["email_receipts"]} == {"team"}
+
+
+def test_venue_list_lets_other_posh_clubs_and_non_posh_guests_through(tmp_path, monkeypatch):
+    monkeypatch.setenv(pause.ENV, VENUE_LIST)
+    sending = [
+        ("d", {"venues": ["Drai's"], "start_date": "2026-11-26", "end_date": "2026-11-26"}),
+        ("z", {"venues": ["ZOUK Nightclub"], "start_date": "2026-11-27", "end_date": "2026-11-27"}),
+        ("g", {"venues": ["Ghostbar"], "start_date": "2026-11-27", "end_date": "2026-11-27"}),
+        ("lavo", {"venues": ["LAVO Party Brunch"], "start_date": "2026-11-21", "end_date": "2026-11-21"}),
+    ]
+    for ref, fields in sending:
+        s, api, worker, result = _run(tmp_path, ref, fields)
+        assert result["status"] == "done", (ref, result)
+        assert _tos(api) == [GUEST, TEAM], ref
+        assert {p["source"] for p in api.sent} == {"posh"}
+        assert "posh_guest_email_paused" not in s.get(ref)["metadata"]["evidence"]
+    for ref, source in (("web", "website"), ("dir", "direct"), ("man", "manual")):
+        s, api, _worker, result = _run(
+            tmp_path, ref, {"source": source, "venues": ["Hakkasan Nightclub"]})
+        assert result["status"] == "done", (source, result)
+        assert GUEST in _tos(api) and TEAM in _tos(api), source
+        assert "posh_guest_email_paused" not in s.get(ref)["metadata"]["evidence"]
+
+
+def test_venue_list_omnia_tickets_pause_and_liv_tickets_send(tmp_path, monkeypatch):
+    monkeypatch.setenv(pause.ENV, VENUE_LIST)
+    s, api, worker, result = _run(
+        tmp_path, "t",
+        {"start_date": "2026-12-25", "end_date": "2026-12-25", "venues": ["OMNIA Nightclub"]},
+        tao=FakeTao(posted=True))
+    assert result["status"] == "done", result
+    assert worker.tao.submits == []
+    assert _tos(api) == [TEAM]
+    assert s.get("t")["metadata"]["evidence"].get("posh_guest_email_paused") is True
+    s, api, _worker, result = _run(
+        tmp_path, "web",
+        {"source": "website", "start_date": "2026-12-25", "end_date": "2026-12-25",
+         "venues": ["OMNIA Nightclub"]},
+        tao=FakeTao(posted=True))
+    assert result["status"] == "done", result
+    assert _tos(api) == [GUEST]
+    assert api.sent[0]["source"] == "website"
+
+
+def _bookings(raw_job, venues):
+    return [{"record": {"verified": True, "venue": venue, "date": raw_job["start_date"],
+                        "order_id": f"ORDER-{i}",
+                        "party": {"male_count": 1, "female_count": 2}},
+             "meta": {}} for i, venue in enumerate(venues, 1)]
+
+
+def test_venue_list_confirmation_uses_the_booked_club(tmp_path, monkeypatch):
+    """Updated / standard confirmations follow the booked club, including a fallback."""
+    monkeypatch.setenv(pause.ENV, VENUE_LIST)
+    s, api, worker = make(tmp_path)
+    cases = [
+        ("liv", ["Hakkasan Nightclub"], ["LIV Nightclub"], True),
+        ("xs", ["TAO Nightclub"], ["XS Nightclub"], True),
+        ("enc", ["OMNIA Nightclub"], ["Encore Beach Club"], True),
+        ("tao", ["LIV Nightclub"], ["TAO Nightclub"], False),
+        ("both-paused", ["Hakkasan Nightclub"], ["Hakkasan Nightclub", "Marquee Dayclub"], False),
+        ("liv-mdc", ["LIV Nightclub"], ["LIV Nightclub", "Marquee Dayclub"], True),
+        ("mixed", ["Hakkasan Nightclub", "LIV Nightclub"], ["Hakkasan Nightclub", "LIV Nightclub"], True),
+    ]
+    for ref, requested, booked, guest_sends in cases:
+        job_raw = raw(venues=requested)
+        s.enqueue(ref, job_raw, NOW)
+        api.sent.clear()
+        receipts = worker._send_emails(s.get(ref), ref, "t" * 32, job_raw, _bookings(job_raw, booked))
+        kinds = [r["kind"] for r in receipts]
+        if guest_sends:
+            assert kinds == ["guest", "team"], ref
+            assert GUEST in _tos(api) and TEAM in _tos(api)
+        else:
+            assert kinds == ["team"], ref
+            assert _tos(api) == [TEAM]
+        assert all(p["source"] == "posh" for p in api.sent)
+
+
+def test_venue_list_hold_uses_the_held_club(tmp_path, monkeypatch):
+    monkeypatch.setenv(pause.ENV, VENUE_LIST)
+    s, api, worker = make(tmp_path, tao=FakeTao(posted=False))
+    hak = raw(venues=["Hakkasan Nightclub"])
+    s.enqueue("h", hak, NOW)
+    worker._notify_hold(s.get("h"), "h", "t" * 32, hak,
+                        [("Hakkasan Nightclub", "2026-11-25", "closed")])
+    assert api.sent == []
+    marker = worker._hold_marker(s.get("h"), "h")
+    assert marker["via"] == "paused" and marker.get("skipped") is True
+    # The held club is LIV even though the request started at Hakkasan: send.
+    api.sent.clear()
+    worker._notify_hold(s.get("h"), "h2", "t" * 32, hak,
+                        [("LIV Nightclub", "2026-11-25", "unposted")])
+    assert _tos(api) == [GUEST]
+    # Requested LIV, hold target TAO: pause the "Oh no".
+    liv = raw(venues=["LIV Nightclub"])
+    s.enqueue("liv", liv, NOW)
+    api.sent.clear()
+    worker._notify_hold(s.get("liv"), "liv", "t" * 32, liv,
+                        [("TAO Nightclub", "2026-11-26", "closed")])
+    assert api.sent == []
+    api.sent.clear()
+    worker._notify_hold(s.get("liv"), "liv-beach", "t" * 32, liv,
+                        [("LIV Beach", "2026-11-25", "closed")])
+    assert _tos(api) == [GUEST]
+    assert api.sent[0]["source"] == "posh"
+
+
+def test_venue_list_correction_pauses_only_named_clubs(tmp_path, monkeypatch):
+    monkeypatch.setenv(pause.ENV, VENUE_LIST)
+    s, api, worker = make(tmp_path)
+    s.enqueue("c", raw(venues=["TAO Nightclub"], name="🔥", first_name="🔥", last_name=""), NOW)
+    result = worker.run_once()
+    assert result["status"] == "retry", result
+    assert api.sent == []
+    assert worker.tao.submits == []
+    s, api, worker = make(tmp_path)
+    s.enqueue("liv", raw(venues=["LIV Nightclub"], name="🔥", first_name="🔥", last_name=""), NOW)
+    assert worker.run_once()["status"] == "retry"
+    assert _tos(api) == [GUEST]
+    assert api.sent[0]["source"] == "posh"
+    s, api, worker = make(tmp_path)
+    s.enqueue("web", raw(source="website", venues=["OMNIA Nightclub"], name="🔥",
+                         first_name="🔥", last_name=""), NOW)
+    assert worker.run_once()["status"] == "retry"
+    assert _tos(api) == [GUEST]
+    assert api.sent[0]["source"] == "website"
+
+
+def test_completion_venue_list_checks_the_booked_club(monkeypatch):
+    monkeypatch.setenv(pause.ENV, VENUE_LIST)
+    team = [{"kind": "team", "id": "T"}]
+    guest = [{"kind": "guest", "id": "G"}, {"kind": "team", "id": "T"}]
+    paused = ["Hakkasan Nightclub", "TAO Nightclub", "TAO Beach Dayclub", "TAO NC",
+              "Marquee Nightclub", "Marquee Dayclub", "OMNIA Nightclub", "OMNIA Dayclub"]
+    for venue in paused:
+        q.validate_completion(_posh_job(venues=[venue]), _evidence(_booked(venue), receipts=team))
+    q.validate_completion(
+        _posh_job(venues=["OMNIA Nightclub"], start_date="2026-12-25", end_date="2026-12-25"),
+        _evidence(receipts=team, tickets_only=True))
+    open_clubs = [
+        ("LIV Nightclub", "2026-11-27", None),
+        ("LIV Beach", "2026-11-27", None),
+        ("XS Nightclub", "2026-11-27", None),
+        ("Encore Beach Club", "2026-11-27", None),
+        ("Drai's", "2026-11-26", "email_only"),
+        ("ZOUK Nightclub", "2026-11-27", "email_only"),
+        ("Ghostbar", "2026-11-27", "email_only"),
+        ("LAVO Party Brunch", "2026-11-21", None),
+        ("Almost Famous", "2026-11-27", None),
+    ]
+    for venue, night, system in open_clubs:
+        job = _posh_job(venues=[venue], start_date=night, end_date=night)
+        with pytest.raises(q.Conflict, match="guest and team"):
+            q.validate_completion(job, _evidence(_booked(venue, night, system=system), receipts=team))
+        q.validate_completion(job, _evidence(_booked(venue, night, system=system), receipts=guest))
+    # Requested XS, booked at TAO (approved fallback): the guest email is about TAO.
+    moved = _booked("TAO Nightclub", "2026-11-27")
+    moved["fallback"] = True
+    q.validate_completion(
+        _posh_job(venues=["XS Nightclub"], start_date="2026-11-27", end_date="2026-11-27"),
+        _evidence(moved, receipts=team))
+    # The same move still needs the guest receipt when nothing is paused.
+    monkeypatch.setenv(pause.ENV, "false")
+    with pytest.raises(q.Conflict, match="guest and team"):
+        q.validate_completion(
+            _posh_job(venues=["XS Nightclub"], start_date="2026-11-27", end_date="2026-11-27"),
+            _evidence(moved, receipts=team))
+    monkeypatch.setenv(pause.ENV, VENUE_LIST)
+    # LIV plus the Marquee Dayclub add-on still needs the guest receipt.
+    with pytest.raises(q.Conflict, match="guest and team"):
+        q.validate_completion(
+            _posh_job(venues=["LIV Nightclub"]),
+            _evidence(_booked("LIV Nightclub"), _booked("Marquee Dayclub", order="ORDER-2"), receipts=team))
+    website = _posh_job(source="website", posh={}, venues=["Hakkasan Nightclub"])
+    with pytest.raises(q.Conflict, match="guest and team"):
+        q.validate_completion(website, _evidence(_booked("Hakkasan Nightclub"), receipts=team, paused=True))
+    # Blanket still waives every Posh club. Off waives none.
+    monkeypatch.setenv(pause.ENV, "all")
+    q.validate_completion(
+        _posh_job(venues=["LIV Nightclub"]), _evidence(_booked("LIV Nightclub"), receipts=team))
+    q.validate_completion(
+        _posh_job(venues=["Drai's"], start_date="2026-11-26", end_date="2026-11-26"),
+        _evidence(_booked("Drai's", "2026-11-26", system="email_only"), receipts=team))
+    monkeypatch.setenv(pause.ENV, "false")
+    with pytest.raises(q.Conflict, match="guest and team"):
+        q.validate_completion(
+            _posh_job(venues=["Hakkasan Nightclub"]),
+            _evidence(_booked("Hakkasan Nightclub"), receipts=team))
+    # A job that already skipped the guest email still completes after the list changes.
+    q.validate_completion(
+        _posh_job(venues=["LIV Nightclub"]),
+        _evidence(_booked("LIV Nightclub"), receipts=team, paused=True))
+
+
+def test_scottsdale_venue_list_still_sends_guest_confirmations(monkeypatch):
+    monkeypatch.setenv(pause.ENV, VENUE_LIST)
+    for venue in ("Almost Famous", "Riot House", "El Hefe"):
+        posh_raw = {"source": "Posh", "email": "jane.sample@example.com", "name": "Jane Sample",
+                    "first_name": "Jane", "last_name": "Sample", "venues": [venue],
+                    "start_date": "2026-10-16", "end_date": "2026-10-16", "female_count": 1, "male_count": 0,
+                    "posh": {"order_number": "1001", "event_name": f"{venue} Guestlist"}}
+        label, sent = _capture_scottsdale(posh_raw)
+        assert label == gmail_client.PROCESSED_LABEL
+        assert [m["to"] for m in sent] == ["jane.sample@example.com", TEAM], venue
+        assert sent[0]["source"] == "posh"
+        assert "No guest email was sent" not in sent[1]["text"]
+    monkeypatch.setenv(pause.ENV, "true")
+    label, sent = _capture_scottsdale(posh_raw)
+    assert [m["to"] for m in sent] == [TEAM]
+    assert "No guest email was sent" in sent[0]["text"]
+
+
+def test_venue_list_legacy_and_signup_links_follow_the_club(monkeypatch):
+    monkeypatch.setenv(pause.ENV, VENUE_LIST)
+    monkeypatch.setenv("AMY_QUEUE_ENABLED", "")
+    monkeypatch.setenv("AMY_CONCIERGE", "")
+    monkeypatch.setenv("AMY_GUEST_CONFIRMATION", "true")
+    monkeypatch.setenv("POSH_CONSENT_ON_FILE", "true")
+    monkeypatch.setenv("AMY_SEND_LINKS", "")
+    monkeypatch.setenv("AMY_MANUAL_BOOKING", "")
+    body = open(POSH_TEXT).read()
+    sent = []
+    labels = {gmail_client.PROCESSING_LABEL: "Lab"}
+    confirmation = {"subject": "You're on the list", "body": "Hi Jane"}
+    request = {"email": "jane.sample@example.com", "first_name": "Jane", "last_name": "Sample"}
+
+    def run(message_id, text):
+        sent.clear()
+        with mock.patch.object(gmail_client, "get_plain_text_body", return_value=({}, text)), \
+             mock.patch.object(gmail_client, "posh_order_already_handled", return_value=False), \
+             mock.patch.object(gmail_client, "set_labels", return_value=None), \
+             mock.patch.object(gmail_client, "send_once", side_effect=lambda *a, **k: sent.append(a) or True), \
+             mock.patch.object(main, "process_one_request", return_value={
+                 "status": "booked", "request": request, "confirmation_email": confirmation}):
+            label = main.handle_message(mock.MagicMock(), message_id, dry_run=False, labels=labels)
+        return label
+
+    assert run("omnia", body) == gmail_client.PROCESSED_LABEL
+    assert sent == []  # Playmaker Tuesdays at OMNIA
+    assert run("liv", body.replace("OMNIA", "LIV")) == gmail_client.PROCESSED_LABEL
+    assert any(call[2] == "jane.sample@example.com" for call in sent)
+
+    sent.clear()
+    with mock.patch.object(gmail_client, "send_once", side_effect=lambda *a, **k: sent.append(a) or True), \
+         mock.patch.object(tao_portal, "catalog_snapshot", return_value={}), \
+         mock.patch.object(main, "datetime") as dt:
+        dt.now.return_value = datetime(2026, 11, 1, 12, 0)
+        main.send_signup_links(mock.MagicMock(), "links-mq", raw(), dry_run=False)
+    assert sent and all(call[2] != GUEST for call in sent)
+    assert any(call[2] == TEAM for call in sent)
+    sent.clear()
+    with mock.patch.object(gmail_client, "send_once", side_effect=lambda *a, **k: sent.append(a) or True), \
+         mock.patch.object(tao_portal, "catalog_snapshot", return_value={}), \
+         mock.patch.object(main, "datetime") as dt:
+        dt.now.return_value = datetime(2026, 11, 1, 12, 0)
+        main.send_signup_links(mock.MagicMock(), "links-xs", raw(venues=["XS Nightclub"]), dry_run=False)
+    assert any(call[2] == GUEST for call in sent)
+
+    drafts = []
+    sent.clear()
+    monkeypatch.setenv("AMY_MANUAL_BOOKING", "true")
+    with mock.patch.object(gmail_client, "send_once", side_effect=lambda *a, **k: sent.append(a) or True), \
+         mock.patch.object(gmail_client, "draft_once", side_effect=lambda *a, **k: drafts.append(a) or True), \
+         mock.patch.object(main, "datetime") as dt:
+        dt.now.return_value = datetime(2026, 11, 1, 12, 0)
+        main.manual_handoff(mock.MagicMock(), "man-hak", raw(venues=["Hakkasan Nightclub"]), dry_run=False)
+    assert sent and drafts == []
+    with mock.patch.object(gmail_client, "send_once", side_effect=lambda *a, **k: sent.append(a) or True), \
+         mock.patch.object(gmail_client, "draft_once", side_effect=lambda *a, **k: drafts.append(a) or True), \
+         mock.patch.object(main, "datetime") as dt:
+        dt.now.return_value = datetime(2026, 11, 1, 12, 0)
+        main.manual_handoff(mock.MagicMock(), "man-drais", raw(venues=["Drai's"]), dry_run=False)
+    assert drafts
+
+
+def test_followups_venue_list_skips_only_named_clubs(tmp_path, monkeypatch):
+    monkeypatch.setenv(pause.ENV, VENUE_LIST)
+    monkeypatch.setenv("FOLLOW_UP_MAX_PER_CYCLE", "50")
+    store = q.store()
+    night = date(2026, 10, 1)
+    store.enqueue("tao-job", raw(email="tao-old@example.com", venues=["TAO Nightclub"],
+                                 start_date="2026-10-01", end_date="2026-10-01"), NOW)
+    store.enqueue("xs-job", raw(email="xs-old@example.com", venues=["XS Nightclub"],
+                                start_date="2026-10-01", end_date="2026-10-01"), NOW)
+    store.enqueue("web-job", raw(source="website", email="ada@example.com", venues=["Hakkasan Nightclub"],
+                                 start_date="2026-10-01", end_date="2026-10-01"), NOW)
+
+    def conf(addr, name, venues, source=None, night_=night):
+        item = {"id": addr, "to": f"{name} <{addr}>", "first_name": name,
+                "venues": venues, "last_night": night_}
+        if source:
+            item["source"] = source
+        return item
+
+    confs = [
+        conf("mia@example.com", "Mia", ["Marquee Nightclub"], "posh"),
+        conf("tao@example.com", "Tao", ["TAO Beach Dayclub"], "posh"),
+        conf("hak@example.com", "Hak", ["Hakkasan Nightclub"], "posh"),
+        conf("om@example.com", "Om", ["OMNIA Dayclub"], "posh"),
+        conf("liv@example.com", "Liv", ["LIV Nightclub"], "posh"),
+        conf("beach@example.com", "Bea", ["LIV Beach"], "posh"),
+        conf("xs@example.com", "Xs", ["XS Nightclub"], "posh"),
+        conf("enc@example.com", "En", ["Encore Beach Club"], "posh"),
+        conf("drais@example.com", "Dr", ["Drai's After Hours"], "posh"),
+        conf("zouk@example.com", "Zo", ["ZOUK Nightclub"], "posh"),
+        conf("lavo@example.com", "La", ["LAVO Party Brunch"], "posh"),
+        conf("af@example.com", "Af", ["Almost Famous"], "posh"),
+        conf("riot@example.com", "Ri", ["Riot House"], "posh"),
+        conf("hefe@example.com", "He", ["El Hefe"], "posh"),
+        conf("ada@example.com", "Ada", ["Hakkasan Nightclub"], "website"),
+        conf("mixed@example.com", "Mi", ["LIV Nightclub", "Marquee Dayclub"], "posh"),
+        conf("pair@example.com", "Pa", ["TAO Nightclub", "OMNIA Nightclub"], "posh"),
+        conf("tao-old@example.com", "Old", []),  # club comes from the TAO queue job
+        conf("xs-old@example.com", "Oldx", []),  # XS queue job: not paused
+        conf("unknown@example.com", "Un", [], "posh"),  # no club named: do not guess
+    ]
+    sent = _follow(confs, date(2026, 10, 9))
+    assert sent == [
+        "liv@example.com", "beach@example.com", "xs@example.com", "enc@example.com",
+        "drais@example.com", "zouk@example.com", "lavo@example.com", "af@example.com",
+        "riot@example.com", "hefe@example.com", "ada@example.com", "mixed@example.com",
+        "xs-old@example.com", "unknown@example.com",
+    ]
+    monkeypatch.setenv(pause.ENV, "false")
+    sent = _follow(confs, date(2026, 10, 9))
+    assert "mia@example.com" in sent and "tao-old@example.com" in sent and "hak@example.com" in sent
+    monkeypatch.setenv(pause.ENV, "*")
+    sent = _follow(confs, date(2026, 10, 9))
+    assert sent == ["ada@example.com"]
