@@ -56,23 +56,29 @@ VEGAS = ZoneInfo("America/Los_Angeles")
 PHOENIX = ZoneInfo("America/Phoenix")
 
 
-def _send_branded_or_gmail(service, message_id, to, subject, text, html, dedupe_query=None):
+def _send_branded_or_gmail(service, message_id, to, subject, text, html, dedupe_query=None, source=None):
     """Send from info@playmakerentertainment.com via Zoho SMTP (send_branded)
     when Zoho is configured, falling back to gmail_client.send_once.
 
     A prior matching send (Gmail Sent, branded_sent log, or send_branded's
     "duplicate" reply) counts as success so a retry never raises SEND FAILED
     after the guest already got the email.
+
+    ``source`` is stored on the branded-send log so follow-ups can tell a Posh
+    confirmation from a website or direct one.
     """
     dq = dedupe_query or f'to:{to} subject:"{subject}" newer_than:7d'
+    payload = {
+        "to": to,
+        "subject": subject,
+        "text": text,
+        "html": html,
+        "dedupe_query": dq,
+    }
+    if source:
+        payload["source"] = source
     if posh_webhook.zoho_configured():
-        code, res = posh_webhook.send_branded(service, {
-            "to": to,
-            "subject": subject,
-            "text": text,
-            "html": html,
-            "dedupe_query": dq,
-        })
+        code, res = posh_webhook.send_branded(service, payload)
         if code == 200 and isinstance(res, dict) and bool(res.get("sent")):
             return True
         if code == 200 and isinstance(res, str) and "duplicate" in res.lower():
@@ -83,6 +89,8 @@ def _send_branded_or_gmail(service, message_id, to, subject, text, html, dedupe_
         service, message_id, to, subject, text,
         sender=posh_webhook.branded_from(), html=html, dedupe_query=dq,
     ):
+        if source:
+            gmail_client.record_branded_sent(to, subject, text, source=source)
         return True
     try:
         return gmail_client.already_sent(service, dq) is True
@@ -161,7 +169,12 @@ def handle_scottsdale_request(service, message_id, raw, dry_run):
         return gmail_client.PROCESSED_LABEL
 
     order_id = (raw.get("posh") or {}).get("order_number") or ""
-    if _posh_order_already_confirmed(service, order_id, message_id):
+    import posh_guest_pause
+    guest_held = (not dry_run) and posh_guest_pause.guest_suppressed(raw)
+    if guest_held:
+        log.info("%s: Posh guest confirmation paused (%s); team summary still sent",
+                 message_id, posh_guest_pause.ENV)
+    if not guest_held and _posh_order_already_confirmed(service, order_id, message_id):
         log.info("%s: Posh order %s already confirmed; not sending again", message_id, order_id)
         # A crash after the guest email used to leave status=queued, done_at
         # null. The retry saw the Sent copy and returned here, so the row
@@ -186,8 +199,9 @@ def handle_scottsdale_request(service, message_id, raw, dry_run):
         f'to:{email} subject:"{subject}" newer_than:7d'
     )
 
+    mail_source = posh_guest_pause.source_for(raw)
     sent_ok = False
-    if email:
+    if email and not guest_held:
         try:
             sent_ok = bool(_send_branded_or_gmail(
                 service,
@@ -197,11 +211,12 @@ def handle_scottsdale_request(service, message_id, raw, dry_run):
                 guest_text,
                 html,
                 dedupe_query=guest_dq,
+                source=mail_source,
             ))
         except Exception:
             log.exception("%s: Scottsdale confirmation send raised", message_id)
             sent_ok = False
-    if not sent_ok:
+    if not guest_held and not sent_ok:
         issue = (f"Scottsdale confirmation to {email or '(no email)'} for {canonical} "
                  f"({', '.join(nights)}) did not send.")
         log.warning("%s: %s", message_id, issue)
@@ -212,11 +227,19 @@ def handle_scottsdale_request(service, message_id, raw, dry_run):
 
     # Team summary always goes out (Riot House / Almost Famous Posh orders included).
     date_lbl = nights[0] if len(nights) == 1 else f"{nights[0]} to {nights[-1]}"
-    status = "Signed up" if sent_ok else "SEND FAILED"
+    if guest_held:
+        status = "Signed up"
+        lead = ("Posh guest confirmation is paused (PAUSE_POSH_GUEST_EMAILS). "
+                "No guest email was sent.\n\n")
+    elif sent_ok:
+        status = "Signed up"
+        lead = "Scottsdale guest list confirmation sent automatically by AMY.\n\n"
+    else:
+        status = "SEND FAILED"
+        lead = "AMY could NOT send this guest's Scottsdale confirmation. AMYI has been alerted.\n\n"
     tsub = f"{status}: {full_name or email} — {canonical} ({date_lbl})"
     tbody = (
-        (f"Scottsdale guest list confirmation sent automatically by AMY.\n\n" if sent_ok else
-         f"AMY could NOT send this guest's Scottsdale confirmation. AMYI has been alerted.\n\n")
+        lead
         + f"Name: {full_name or '(none)'}\n"
         f"Email: {email}\n"
         f"Venue: {canonical}\n"
@@ -239,10 +262,11 @@ def handle_scottsdale_request(service, message_id, raw, dry_run):
                 if order_id else
                 f'to:{rules.PLAYMAKER_EMAIL} "Ref: {message_id}"'
             ),
+            source=mail_source,
         )
     except Exception:
         log.exception("%s: Scottsdale team summary send failed", message_id)
-    if not sent_ok:
+    if not sent_ok and not guest_held:
         return gmail_client.EXCEPTION_LABEL
     _finish_email_only_ledger(
         message_id, ok=True, name=full_name, email=email, venue=canonical,
@@ -995,14 +1019,20 @@ def concierge_handoff(service, message_id, raw, dry_run):
             print(f"[dry run] team notice to {rules.PLAYMAKER_EMAIL}:\n{tsub}\n{tbody}")
         return None
 
+    import posh_guest_pause
     if is_guestlistgo(raw):
         log.info("%s: GuestlistGo sign-up; Playmaker guest confirmation not sent "
                  "(GuestlistGo-branded sender not set up yet)", message_id)
+    elif posh_guest_pause.guest_suppressed(raw):
+        log.info("%s: Posh guest confirmation paused (%s); team notice still sent",
+                 message_id, posh_guest_pause.ENV)
     elif guest_confirmation_on():
-        gmail_client.send_once(
+        if gmail_client.send_once(
             service, f"amy-confirm-{message_id}@playmakerentertainment.com",
             request["email"], gsub, gbody, sender=rules.SENDER_EMAIL, html=ghtml,
-            dedupe_query=f'to:{request["email"]} subject:"{gsub}" newer_than:3d')
+            dedupe_query=f'to:{request["email"]} subject:"{gsub}" newer_than:3d'):
+            gmail_client.record_branded_sent(
+                request["email"], gsub, gbody, source=posh_guest_pause.source_for(raw))
     else:
         log.info("%s: immediate guest confirmation off (AMY_GUEST_CONFIRMATION); "
                  "guest hears from AMYI after sign-up", message_id)
@@ -1124,6 +1154,15 @@ def send_signup_links(service, message_id, raw, dry_run):
     if is_guestlistgo(raw):
         log.info("%s: GuestlistGo sign-up; Playmaker guest links email not sent", message_id)
         return gmail_client.PROCESSED_LABEL
+    import posh_guest_pause
+    if posh_guest_pause.guest_suppressed(raw):
+        log.info("%s: Posh guest links email paused (%s); team copy still sent",
+                 message_id, posh_guest_pause.ENV)
+        gmail_client.send_once(
+            service, f"amy-links-team-{message_id}@playmakerentertainment.com",
+            rules.PLAYMAKER_EMAIL, subject, body, sender=rules.SENDER_EMAIL,
+            dedupe_query=f'to:{rules.PLAYMAKER_EMAIL} subject:"{subject}"')
+        return gmail_client.PROCESSED_LABEL
     gmail_client.send_once(
         service, f"amy-links-{message_id}@playmakerentertainment.com",
         request["email"], subject, body, sender=rules.SENDER_EMAIL, cc=rules.PLAYMAKER_EMAIL)
@@ -1190,10 +1229,14 @@ def manual_handoff(service, message_id, raw, dry_run):
         service, f"amy-manual-{message_id}@playmakerentertainment.com",
         rules.PLAYMAKER_EMAIL, subject, body, sender=rules.SENDER_EMAIL,
         dedupe_query=f'to:{rules.PLAYMAKER_EMAIL} "Ref: {message_id}"')
-    gmail_client.draft_once(
-        service, dedupe_query=f'to:{request["email"]} subject:"{csubject}"',
-        to=request["email"], subject=csubject, body=cbody,
-        sender=rules.SENDER_EMAIL, cc=rules.PLAYMAKER_EMAIL)
+    import posh_guest_pause
+    if posh_guest_pause.guest_suppressed(raw):
+        log.info("%s: Posh guest confirmation draft paused (%s)", message_id, posh_guest_pause.ENV)
+    else:
+        gmail_client.draft_once(
+            service, dedupe_query=f'to:{request["email"]} subject:"{csubject}"',
+            to=request["email"], subject=csubject, body=cbody,
+            sender=rules.SENDER_EMAIL, cc=rules.PLAYMAKER_EMAIL)
     return gmail_client.PROCESSED_LABEL
 
 
@@ -1578,11 +1621,17 @@ def _handle_message(service, message_id, dry_run, labels, allowlist=None):
         elif is_guestlistgo(raw):
             log.info("%s: GuestlistGo sign-up; Playmaker confirmation not sent", message_id)
         else:
-            gmail_client.send_once(
+            import posh_guest_pause
+            if posh_guest_pause.guest_suppressed(raw):
+                log.info("%s: Posh guest confirmation paused (%s)", message_id, posh_guest_pause.ENV)
+            elif gmail_client.send_once(
                 service, f"amy-confirm-{message_id}@playmakerentertainment.com",
                 request["email"], email["subject"], email["body"],
                 sender=rules.SENDER_EMAIL, cc=rules.PLAYMAKER_EMAIL, html=email.get("html"),
-            )
+            ):
+                gmail_client.record_branded_sent(
+                    request["email"], email["subject"], email["body"],
+                    source=posh_guest_pause.source_for(raw))
 
     if result.get("action_needed_records"):
         team_alert(service, message_id, raw, result["action_needed_records"], dry_run)
@@ -1648,7 +1697,8 @@ def send_follow_ups(service, mode, allowlist=None, today=None, store=None):
         email_suppression.ingest_bounces(service)
     except Exception:
         log.exception("Bounce ingest failed; continuing follow-up pass")
-    for conf in gmail_client.recent_confirmations(service):
+    import posh_guest_pause
+    for conf in posh_guest_pause.without_posh_followups(gmail_client.recent_confirmations(service)):
         last_night = conf.get("last_night")
         address = re.sub(r".*<([^>]+)>.*", r"\1", conf["to"]).strip().lower()
         if not last_night or not address:

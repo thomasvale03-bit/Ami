@@ -808,10 +808,18 @@ class Worker:
             (((job.get("metadata") or {}).get("progress") or {}).get("correction") or {}).get("message_id")
         if base in gv.NO_CORRECTION_EMAIL_REFS:
             sent = sent or "asked-by-hand"
+        if not sent and self._posh_guest_suppressed(job, ref, raw, "correction"):
+            sent = "paused"
+            entry = {"message_id": sent, "codes": codes, "sent_at": self.now(), "paused": True}
+            self.ledger.put(key, entry)
+            self._mark_posh_guest_skip(ref, token, "correction")
+            if token:
+                self.api.update(ref, token, "progress", {"progress": {"correction": entry}})
+            log.info("Job %s: Posh guest correction email paused; nothing submitted", ref)
         if not sent:
             from config import venues as venue_cfg
             provider = venue_cfg.provider_label((raw.get("venues") or [""])[0])
-            payload = gv.correction_email(raw, codes, provider=provider)
+            payload = self._stamp_source(gv.correction_email(raw, codes, provider=provider), raw)
             try:
                 code, body = self.api.send_branded(payload)
             except (OSError, ValueError) as exc:
@@ -830,8 +838,9 @@ class Worker:
             if token:
                 self.api.update(ref, token, "progress", {"progress": {"correction": entry}})
             log.info("Job %s: correction email sent to the guest (%s)", ref, ", ".join(codes))
+        note = "paused, not sent" if sent == "paused" else "sent once"
         raise Stop("retry", f"Waiting for the guest to send valid details ({', '.join(codes)}); correction email "
-                   "sent once, nothing submitted", kind="awaiting_customer")
+                   f"{note}, nothing submitted", kind="awaiting_customer")
 
     @staticmethod
     def _safe_nights(raw):
@@ -853,6 +862,7 @@ class Worker:
 
     def _process(self, job, ref, token, raw):
         import queue_service
+        self._job_raw = raw
         today = queue_service.booking_today(self.now())
         reason = queue_service.source_policy(ref, raw, today)
         if reason == queue_service.TICKETS_ALREADY_PURCHASED:
@@ -914,6 +924,21 @@ class Worker:
                 + "; ".join(f"{v} {n}" for v, n, _ in waiting) + "); nothing submitted for them")
             raise Stop("retry", reason, kind="unposted")
         if not bookings and tickets_only:
+            if (tickets_marker or {}).get("paused"):
+                team_id = (tickets_marker or {}).get("team_id")
+                evidence = {"verified": True, "worker": "railway", "tickets_only": tickets_only,
+                            "bookings": [], "posh_guest_email_paused": True,
+                            "email_receipts": ([{"kind": "team", "id": str(team_id)}] if team_id else [])}
+                reason = "Tickets-only guest email paused; team summary sent"
+                self._clear_exemption(ref, token)
+                code, body = self.api.update(ref, token, "complete", {"evidence": evidence}, reason)
+                if code != 200:
+                    raise Stop("manual", f"Tickets-only team email sent but completion refused (HTTP {code}: "
+                               f"{(body or {}).get('error') if isinstance(body, dict) else body}); DO NOT rebook",
+                               evidence=evidence)
+                log.info("Job %s complete (tickets-only, Posh guest email paused): %s",
+                         ref, [i.get("date") for i in tickets_only])
+                return {"status": "done", "ref": ref, "evidence": evidence}
             mid = (tickets_marker or {}).get("message_id")
             if not mid or mid == "duplicate":
                 raise Stop("retry", "Tickets-only email not sent yet; will try at the next pickup")
@@ -939,7 +964,8 @@ class Worker:
             evidence["confirmation_deferred"] = True
             reason = "Added night; confirmation deferred"
         else:
-            evidence["email_receipts"] = self._send_emails(job, ref, token, raw, bookings, drais=drais)
+            self._apply_email_receipts(evidence, job, ref, self._send_emails(
+                job, ref, token, raw, bookings, drais=drais))
             reason = "Booked by Railway worker"
         self._clear_exemption(ref, token)
         code, body = self.api.update(ref, token, "complete", {"evidence": evidence}, reason)
@@ -1846,6 +1872,62 @@ class Worker:
         self._checkpoint(ref, token, key, {"state": "email_only", "record": record, "meta": {}})
         return {"record": record, "meta": {}}
 
+    def _stamp_source(self, payload, raw=None):
+        """Tag a /send-branded payload with posh vs website/direct."""
+        import posh_guest_pause
+        if not isinstance(payload, dict) or payload.get("source"):
+            return payload
+        raw = self._job_raw if raw is None else raw
+        if not isinstance(raw, dict):
+            return payload
+        return {**payload, "source": posh_guest_pause.source_for(raw)}
+
+    def _posh_guest_skips(self, job, ref):
+        local = self.ledger.get(f"{ref}|posh_guest_skips") or {}
+        server = (((job or {}).get("metadata") or {}).get("progress") or {}).get("posh_guest_skips") or {}
+        if not isinstance(local, dict):
+            local = {}
+        if not isinstance(server, dict):
+            server = {}
+        return {**server, **local}
+
+    def _posh_guest_suppressed(self, job, ref, raw, kind):
+        """True when this guest email must not go out.
+
+        The pause switch suppresses it now. A skip already recorded for this
+        job stays suppressed after the switch is turned off, so it is not
+        back-sent.
+        """
+        import posh_guest_pause
+        if not posh_guest_pause.is_posh(raw):
+            return False
+        if self._posh_guest_skips(job, ref).get(kind):
+            return True
+        return posh_guest_pause.enabled()
+
+    def _mark_posh_guest_skip(self, ref, token, kind):
+        prior = self.ledger.get(f"{ref}|posh_guest_skips") or {}
+        if not isinstance(prior, dict):
+            prior = {}
+        if prior.get(kind):
+            return prior
+        prior = {**prior, kind: True}
+        self.ledger.put(f"{ref}|posh_guest_skips", prior)
+        if token:
+            try:
+                self.api.update(ref, token, "progress", {"progress": {"posh_guest_skips": prior}})
+            except Exception:  # noqa: BLE001
+                log.exception("Could not save Posh guest-email skip on %s", ref)
+        return prior
+
+    def _apply_email_receipts(self, evidence, job, ref, receipts):
+        """Attach send receipts. A skipped Posh guest email is not a receipt."""
+        evidence["email_receipts"] = list(receipts or [])
+        if self._posh_guest_skips(job, ref).get("confirmation") and not any(
+                r.get("kind") == "guest" for r in evidence["email_receipts"]):
+            evidence["posh_guest_email_paused"] = True
+        return evidence
+
     def _send_emails(self, job, ref, token, raw, bookings, drais=False, pending=None):
         import worker_emails
         from rules_engine import normalize_guest_request
@@ -1889,9 +1971,16 @@ class Worker:
             # The guest already got a hold-status email for this request: the
             # confirmation for the night(s) that booked is an "Updated:" one.
             payloads["guest"] = dict(build(True))["guest"]
+        suppress_guest = self._posh_guest_suppressed(job, ref, raw, "confirmation")
         receipts = []
         for kind in ("guest", "team"):
-            payload = payloads[kind]
+            payload = self._stamp_source(payloads[kind], raw)
+            if kind == "guest" and suppress_guest and not saved.get("guest"):
+                # Already-sent guest mail (saved id) is kept. A confirmation
+                # skipped while paused stays skipped after the switch is turned off.
+                self._mark_posh_guest_skip(ref, token, "confirmation")
+                log.info("Job %s: Posh guest confirmation paused; team email still sent", ref)
+                continue
             if saved.get(kind):
                 receipts.append({"kind": kind, "id": saved[kind]})
                 continue
@@ -1972,6 +2061,45 @@ class Worker:
                 log.exception("Could not save tickets_only_notified marker on the server for %s", ref)
         return marker
 
+    def _pause_tickets_only(self, job, ref, token, raw, prior, payload, notified, send_items):
+        """Skip the guest tickets email and send the same notice to team@."""
+        import worker_emails
+        self._mark_posh_guest_skip(ref, token, "confirmation")
+        team_payload = {k: v for k, v in payload.items() if k != "bcc"}
+        team_payload["to"] = worker_emails.TEAM_TO
+        team_payload["dedupe_query"] = f'to:{worker_emails.TEAM_TO} subject:"{payload.get("subject")}"'
+        team_payload = self._stamp_source(team_payload, raw)
+        team_id = None
+        rejected = False
+        if worker_emails.allowed_recipient(team_payload["to"]):
+            try:
+                code, body = self.api.send_branded({**team_payload, "report_prior": True})
+            except (OSError, ValueError):
+                log.warning("Tickets-only team email for %s failed; will try at the next pickup", ref)
+                return None
+            result = (body or {}).get("result") if isinstance(body, dict) else None
+            if not isinstance(result, dict) and isinstance(body, dict) and ("sent" in body or "rejected" in body):
+                result = body
+            if code == 200 and isinstance(result, dict) and result.get("sent") and result.get("id"):
+                team_id = str(result["id"])
+            elif code == 200 and isinstance(result, dict) and result.get("duplicate"):
+                team_id = str((result.get("prior") or {}).get("id") or "duplicate")
+            elif code == 422 or (isinstance(result, dict) and result.get("rejected")):
+                rejected = True
+                log.warning("Tickets-only team email for %s rejected/suppressed; never retried", ref)
+            else:
+                log.warning("Tickets-only team email for %s not sent (HTTP %s); will try at the next pickup", ref, code)
+                return None
+        marker = self._save_tickets_only_marker(ref, token, {
+            **prior, "via": "paused", "paused": True, "skipped": True,
+            "team_id": team_id, "rejected": rejected,
+            "message_id": team_id or "paused",
+            "subject": payload.get("subject"),
+            "dates": sorted(set(notified) | {i["date"] for i in send_items if i.get("date")}),
+            "sends": int(prior.get("sends") or 0) + (1 if team_id else 0)})
+        log.info("Tickets-only guest email for %s paused; team receipt %s", ref, team_id or "none")
+        return marker
+
     def _notify_tickets_only(self, job, ref, token, raw, items):
         """ONE tickets-only guest email per request (deduped by subject +
         recipient in /send-branded, and by a per-job marker). Never books.
@@ -1990,9 +2118,11 @@ class Worker:
                 return prior
             send_items = new_items or list(items)
             request = normalize_guest_request(raw)
-            payload = worker_emails.tickets_only_email(raw, request, send_items)
+            payload = self._stamp_source(worker_emails.tickets_only_email(raw, request, send_items), raw)
             if not worker_emails.allowed_recipient(payload["to"]):
                 return None
+            if self._posh_guest_suppressed(job, ref, raw, "confirmation"):
+                return self._pause_tickets_only(job, ref, token, raw, prior, payload, notified, send_items)
             code, body = self.api.send_branded({**payload, "report_prior": True})
             result = (body or {}).get("result") if isinstance(body, dict) else None
             if not isinstance(result, dict) and isinstance(body, dict) and ("sent" in body or "rejected" in body):
@@ -2028,8 +2158,19 @@ class Worker:
             return None
         try:
             import worker_emails
+            import posh_guest_pause
             from rules_engine import normalize_guest_request
             sig = worker_emails.hold_signature(held)
+            if posh_guest_pause.guest_suppressed(raw):
+                prior = self._hold_marker(job, ref)
+                if prior.get("rejected"):
+                    return None
+                notified = set(prior.get("signature") or [])
+                if not set(sig) - notified:
+                    return prior
+                log.info("Hold email for %s paused (Posh guest emails)", ref)
+                return self._save_hold_marker(ref, token, {
+                    "signature": sorted(notified | set(sig)), "via": "paused", "skipped": True})
             prior = self._hold_marker(job, ref)
             if prior.get("rejected"):
                 return None
@@ -2041,7 +2182,8 @@ class Worker:
                 return self._save_hold_marker(ref, token, {"signature": sorted(notified | set(sig)),
                                                            "via": "confirmation", "message_id": confirmation_id})
             request = normalize_guest_request(raw)
-            payload = worker_emails.hold_email(ref, raw, request, held, update=bool(prior), booked=booked)
+            payload = self._stamp_source(
+                worker_emails.hold_email(ref, raw, request, held, update=bool(prior), booked=booked), raw)
             if not worker_emails.allowed_recipient(payload["to"]):
                 return None
             code, body = self.api.send_branded({**payload, "report_prior": True})
@@ -2073,6 +2215,7 @@ class Worker:
     def _send_one(self, kind, payload, order_ids=(), updated=None):
         deadline = self.now() + self.email_wait
         while True:
+            payload = self._stamp_source(payload)
             # report_prior: on a duplicate, the server says which earlier email
             # matched and which order IDs it listed. If it already covered
             # every order of this job, that receipt is used (never email twice).
@@ -2122,7 +2265,7 @@ class Worker:
         if not self.alerts:
             return
         import worker_emails
-        payload = worker_emails.alert_email(ref, state, reason, raw)
+        payload = self._stamp_source(worker_emails.alert_email(ref, state, reason, raw), raw)
         if worker_emails.allowed_recipient(payload["to"]):
             try:
                 self.api.send_branded(payload)

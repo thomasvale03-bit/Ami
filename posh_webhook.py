@@ -543,6 +543,12 @@ def _zoho_send(to, subject, text, html, sender, bcc=None):
 GUESTLISTGO_FROM = "confirmations@guestlistgo.me"  # only extra sender allowed
 
 
+def _branded_source(payload, text):
+    """Source tag for the branded-send log. Empty when the caller did not say."""
+    import posh_guest_pause
+    return posh_guest_pause.source_from_payload(payload, text)
+
+
 def send_branded(service, payload, _sleep=None):
     """Returns (status_code, result). payload: to, subject, html, text."""
     import time
@@ -603,7 +609,8 @@ def send_branded(service, payload, _sleep=None):
                 _zoho_sent.add((to.lower(), subject))
                 if is_followup:
                     _zoho_sent.add((to.lower(), "__followup__"))
-            gmail_client.record_branded_sent(to, subject, text, message_id=mid)
+            gmail_client.record_branded_sent(
+                to, subject, text, message_id=mid, source=_branded_source(payload, text))
             log.info("Branded email sent via zoho to %s from %s (id %s)", to, sender, mid)
             return 200, {"sent": True, "id": mid, "from": sender, "via": "zoho"}
         except Exception as e:  # noqa: BLE001
@@ -623,6 +630,12 @@ def send_branded(service, payload, _sleep=None):
             log.warning("Branded gmail hard reject for %s (%s: %s)", to, type(e).__name__, e)
             return 422, {"sent": False, "rejected": True, "detail": str(e)}
         raise
+    source = _branded_source(payload, text)
+    # Only an explicit or detected source is logged on the Gmail path. Logging
+    # every Gmail send would make same-subject team notices look like duplicates.
+    if source:
+        gmail_client.record_branded_sent(
+            to, subject, text, message_id=(resp or {}).get("id"), source=source)
     log.info("Branded email sent via gmail to %s from %s (id %s)", to, sender, (resp or {}).get("id"))
     return 200, {"sent": True, "id": (resp or {}).get("id"), "from": sender, "via": "gmail"}
 

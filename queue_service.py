@@ -329,6 +329,22 @@ def is_approved_fallback(record, venue, night, requested_nights, drais):
     return venue in FALLBACK_TARGETS or (record.get('fallback') is True and 'Nightclub' in venue)
 
 
+def posh_guest_receipt_optional(raw, evidence):
+    """True when a Posh job may complete without a guest-email receipt.
+
+    The booking worker sets posh_guest_email_paused when it deliberately did
+    not email the guest. The env switch alone also allows it, so a server
+    that is paused still accepts the job if the worker and the server disagree
+    for a moment. Website and direct jobs always need the guest receipt.
+    """
+    import posh_guest_pause
+    if not posh_guest_pause.is_posh(raw):
+        return False
+    if (evidence or {}).get(posh_guest_pause.EVIDENCE_FLAG) is True:
+        return True
+    return posh_guest_pause.enabled()
+
+
 def validate_completion(raw, metadata, require_team_receipt=True):
     """Evidence supplied by AMYI after observing actual UI confirmation.
 
@@ -366,11 +382,21 @@ def validate_completion(raw, metadata, require_team_receipt=True):
             expected = {(v, n) for v, n in expected
                         if not rules.date_tickets_only(date.fromisoformat(n), v)}
         if not expected and not records:
-            receipts = evidence.get('email_receipts')
-            if not isinstance(receipts, list) or not receipts or any(
+            receipts = evidence.get('email_receipts') or []
+            optional = posh_guest_receipt_optional(raw, evidence)
+            if not isinstance(receipts, list) or any(
                     not isinstance(r, dict) or not r.get('id') for r in receipts):
                 raise Conflict('Actual email send receipts required before completion')
             kinds = {r.get('kind') for r in receipts}
+            # Paused Posh tickets-only jobs email the team and not the guest.
+            # An empty receipt list is accepted so the job cannot retry forever
+            # waiting for a guest email that will not be sent.
+            if optional:
+                if kinds - {'guest', 'team'}:
+                    raise Conflict('Approved guest receipt ID required')
+                return {'venue_changes': []}
+            if not receipts:
+                raise Conflict('Actual email send receipts required before completion')
             if 'guest' not in kinds or not kinds <= {'guest', 'team'}:
                 raise Conflict('Approved guest receipt ID required')
             return {'venue_changes': []}
@@ -476,9 +502,17 @@ def validate_completion(raw, metadata, require_team_receipt=True):
             if not isinstance(receipts, list) or not receipts or any(not isinstance(r, dict) or not r.get('id') for r in receipts):
                 raise Conflict('Actual email send receipts required before completion')
             kinds = {r.get('kind') for r in receipts}
-            if require_team_receipt and kinds != {'guest', 'team'}:
+            optional = posh_guest_receipt_optional(raw, evidence)
+            if optional:
+                # Team summary still required. The guest receipt is not.
+                if require_team_receipt:
+                    if 'team' not in kinds or not kinds <= {'guest', 'team'}:
+                        raise Conflict('Approved team receipt ID required')
+                elif not kinds <= {'guest', 'team'}:
+                    raise Conflict('Approved guest receipt ID required')
+            elif require_team_receipt and kinds != {'guest', 'team'}:
                 raise Conflict('Approved guest and team receipt IDs required')
-            if not require_team_receipt and ('guest' not in kinds or not kinds <= {'guest', 'team'}):
+            elif not require_team_receipt and ('guest' not in kinds or not kinds <= {'guest', 'team'}):
                 raise Conflict('Approved guest receipt ID required')
     except (KeyError, TypeError, ValueError) as exc:
         if isinstance(exc, Conflict):

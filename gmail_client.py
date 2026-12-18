@@ -304,7 +304,9 @@ def _parse_confirmation(body, subject="", sent=None):
 
 
 _CONFIRMATION_CACHE = None  # message id -> parsed confirmation (sent mail never changes)
-_CACHE_VERSION = 2
+# v3 records whether the body named a Posh order, so follow-ups can tell
+# Posh confirmations from website ones after a restart.
+_CACHE_VERSION = 3
 
 
 def _cache_path():
@@ -394,6 +396,9 @@ def _recent_confirmations(service, days, cache):
         item = {"id": ref["id"], "to": headers.get("to", ""),
                 "first_name": first_name, "venues": venues, "last_night": last_night,
                 "_v": _CACHE_VERSION}
+        if re.search(r"Posh order\s*:", body or "", re.I):
+            item["source"] = "posh"
+            item["posh"] = True
         cache[ref["id"]] = item
         out.append(item)
     for idx, entry in enumerate(_load_branded_sent()):
@@ -402,13 +407,18 @@ def _recent_confirmations(service, days, cache):
                 ln = date.fromisoformat(entry["last_night"])
             except ValueError:
                 continue
-            out.append({
+            item = {
                 "id": f"branded-{entry.get('ts', idx)}-{idx}",
                 "to": entry["to"],
                 "first_name": entry.get("first_name") or "",
                 "venues": list(entry.get("venues") or []),
                 "last_night": ln,
-            })
+            }
+            if entry.get("source"):
+                item["source"] = str(entry["source"]).strip().lower()
+            if item.get("source") == "posh":
+                item["posh"] = True
+            out.append(item)
     return out
 
 
@@ -690,10 +700,15 @@ def _load_branded_sent():
     return []
 
 
-def record_branded_sent(to, subject, body="", message_id=None):
+def record_branded_sent(to, subject, body="", message_id=None, source=None):
     """Persist a /send-branded send (e.g. Zoho SMTP, which bypasses Gmail Sent)
     so already_sent() and send_follow_ups() never duplicate it, and confirmations
-    sent via Zoho are also visible to recent_confirmations()."""
+    sent via Zoho are also visible to recent_confirmations().
+
+    ``source`` (posh, website, direct, ...) is stored so a later follow-up can
+    tell a Posh confirmation from any other guest without guessing. A body that
+    names a Posh order is tagged posh when the caller did not pass a source.
+    """
     import json, time
     path = _branded_sent_path()
     if not path:
@@ -706,6 +721,11 @@ def record_branded_sent(to, subject, body="", message_id=None):
     entry = {"to": addr, "subject": subj, "ts": int(time.time())}
     if message_id:
         entry["id"] = str(message_id)
+    resolved = str(source or "").strip().lower()
+    if not resolved and re.search(r"Posh order\s*:|Source:\s*Posh\b", f"{subj}\n{body or ''}", re.I):
+        resolved = "posh"
+    if resolved:
+        entry["source"] = resolved
     # Order IDs the email listed, so a later duplicate check can tell a true
     # repeat from a new order on the same night (Nov 16 2026).
     entry["order_ids"] = sorted(set(re.findall(r"Order ID ([0-9A-Za-z-]{6,})", body or "")))
