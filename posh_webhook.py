@@ -1,7 +1,12 @@
 """Posh webhook -> Amy.
 
-Posh (posh.vip, org Playmaker Entertainment) POSTs each new order to
+Posh (posh.vip) POSTs each new order to
     https://<railway-domain>/webhooks/posh?token=<POSH_WEBHOOK_TOKEN>
+
+The org webhook URL does not name a brand. /webhooks/posh defaults to
+GuestlistGo (POSH_DEFAULT_BRAND, default guestlistgo). ?brand=playmaker
+or /webhooks/posh/playmaker keeps a Playmaker order. The brand is stamped
+on the intake message (BRAND: / SOURCE:) so parse_signup tags the job.
 
 Design (robust on Railway's throwaway disk):
   * The handler checks the token, ignores cancelled / refunded / disputed /
@@ -48,6 +53,9 @@ WEBHOOK_MARKER = "SOURCE: POSH WEBHOOK"
 SIGNATURE_HEADER_RE = re.compile(r"sig|signature|hmac|posh|webhook|secret", re.I)
 TOKEN_HEADERS = ("x-amy-token", "x-webhook-token")
 MAX_BODY = 256 * 1024
+# Brands a Posh webhook may book. Anything else is rejected, not guessed.
+POSH_BRANDS = ("guestlistgo", "playmaker")
+DEFAULT_BRAND_ENV = "POSH_DEFAULT_BRAND"
 
 
 # --- auth -------------------------------------------------------------------
@@ -69,6 +77,49 @@ def token_ok(path, headers):
     if not given and auth.lower().startswith("bearer "):
         given = auth[7:]
     return hmac.compare_digest(given.strip().encode(), want.encode())
+
+
+def normalize_posh_brand(value):
+    """'guestlistgo' or 'playmaker'. Empty when value is not one of those."""
+    token = str(value or "").strip().lower().replace(" ", "").replace("-", "")
+    if token == "guestlistgo":
+        return "guestlistgo"
+    if token in ("playmaker", "playmakerentertainment"):
+        return "playmaker"
+    return ""
+
+
+def default_brand():
+    """POSH_DEFAULT_BRAND, or guestlistgo when unset, empty, or unrecognized."""
+    raw = os.environ.get(DEFAULT_BRAND_ENV, "guestlistgo")
+    if raw is None or str(raw).strip() == "":
+        return "guestlistgo"
+    brand = normalize_posh_brand(raw)
+    if brand:
+        return brand
+    log.warning("%s=%r is not guestlistgo or playmaker; using guestlistgo", DEFAULT_BRAND_ENV, raw)
+    return "guestlistgo"
+
+
+def posh_webhook_brand(path):
+    """Intake brand for this request.
+
+    None when the path is not /webhooks/posh or /webhooks/posh/<brand>.
+    "" when it is, but ?brand= or the path alias is not a known brand.
+    Otherwise guestlistgo or playmaker. A query brand wins over the path
+    alias. No explicit brand uses POSH_DEFAULT_BRAND (guestlistgo).
+    """
+    parsed = urlparse(path or "")
+    parts = [p for p in parsed.path.split("/") if p]
+    if len(parts) < 2 or parts[0] != "webhooks" or parts[1] != "posh" or len(parts) > 3:
+        return None
+    query = (parse_qs(parsed.query).get("brand") or [""])[0]
+    path_brand = parts[2] if len(parts) == 3 else ""
+    if str(query).strip():
+        return normalize_posh_brand(query)
+    if path_brand:
+        return normalize_posh_brand(path_brand)
+    return default_brand()
 
 
 def signature_header_names(headers):
@@ -299,9 +350,14 @@ def ticket_names(items):
     return [re.sub(r"\s*,\s*", " ", (i.get("name") or "").strip()) for i in items or [] if i.get("name")]
 
 
-def to_signup_text(payload, night, how, start_local=None):
+def to_signup_text(payload, night, how, start_local=None, brand=None):
     """The Zapier-style NEW POSH SIGNUP body posh.parse_signup reads. Event
-    Date carries the corrected night at the event's own start time."""
+    Date carries the corrected night at the event's own start time.
+
+    ``brand`` (guestlistgo or playmaker) stamps BRAND and SOURCE so the inbox
+    loop tags the job. Omit it for a brand-less body (legacy Zapier shape).
+    SOURCE: POSH WEBHOOK stays the webhook marker either way.
+    """
     start = start_local or _wall_clock(payload.get("event_start"))
     clock = start.time() if start else datetime.min.time().replace(hour=22)
     corrected = datetime.combine(night, clock)
@@ -324,8 +380,12 @@ def to_signup_text(payload, night, how, start_local=None):
         f"Posh Event ID: {payload.get('event_id') or ''}",
         f"Posh Event Start (raw): {payload.get('event_start') or ''}",
         f"Night Rule: {how}",
-        WEBHOOK_MARKER,
     ]
+    token = normalize_posh_brand(brand) if brand else ""
+    if token:
+        lines.append(f"BRAND: {token}")
+        lines.append(f"SOURCE: {token}")
+    lines.append(WEBHOOK_MARKER)
     return "\n".join(lines)
 
 
@@ -380,21 +440,26 @@ class Intake:
         resp = self.service().users().messages().list(userId="me", q=q, maxResults=1).execute()
         return bool(resp.get("messages"))
 
-    def accept(self, payload):
-        """Returns (status_code, message)."""
+    def accept(self, payload, brand=None):
+        """Returns (status_code, message).
+
+        ``brand`` defaults to POSH_DEFAULT_BRAND (guestlistgo). The intake
+        message carries BRAND and SOURCE so parse_signup tags the job.
+        """
         reason = should_ignore(payload)
         if reason:
             return 200, f"ignored: {reason}"
         if str(payload.get("order_number") or "").strip() in handled_orders():
             log.info("Posh order %s already handled (posh_handled_orders); skipping", payload.get("order_number"))
             return 200, "duplicate (already handled)"
+        brand = normalize_posh_brand(brand) or default_brand()
         key = (payload.get("order_number") or "", payload.get("event_id") or "",
                (payload.get("account_email") or "").lower())
         night, how, start_local = resolve_night(payload, self.lookup)
         if night is None:
             how = "unknown"
-        body = to_signup_text(payload, night, how, start_local) if night else to_signup_text(
-            dict(payload, event_start=""), datetime.now(VEGAS).date(), how).replace(
+        body = to_signup_text(payload, night, how, start_local, brand=brand) if night else to_signup_text(
+            dict(payload, event_start=""), datetime.now(VEGAS).date(), how, brand=brand).replace(
             "Event Date: ", "Event Date: (unknown) ", 1)
         with self._lock:
             if key in self._seen:
@@ -416,7 +481,7 @@ class Intake:
             self.service().users().messages().insert(
                 userId="me", body={"raw": raw, "labelIds": ["INBOX", "UNREAD"]}).execute()
             self._seen.add(key)
-        log.info("Posh order %s for %s -> night %s (%s)", key[0], key[2], night, how)
+        log.info("Posh order %s for %s -> night %s (%s) brand %s", key[0], key[2], night, how, brand)
         event_name = payload.get("event_name") or ""
         from config import rules as _rules
         import speakeasy as _speakeasy
@@ -1843,7 +1908,8 @@ def make_handler(intake, store=None):
                 return self._send_branded()
             if urlparse(self.path).path.rstrip("/") == "/unsubscribe":  # RFC 8058 one-click
                 return self._newsletter_click("unsubscribe", "list_unsubscribe_one_click")
-            if urlparse(self.path).path.rstrip("/") != "/webhooks/posh":
+            brand = posh_webhook_brand(self.path)
+            if brand is None:
                 return self._reply(404, "not found")
             headers = {k.lower(): v for k, v in self.headers.items()}
             sigs = signature_header_names(headers)
@@ -1851,6 +1917,8 @@ def make_handler(intake, store=None):
                 log.info("Posh webhook signature-like headers present: %s", ", ".join(sigs))
             if not token_ok(self.path, headers):
                 return self._reply(401, "unauthorized")
+            if not brand:
+                return self._reply(400, "unknown brand")
             length = int(headers.get("content-length") or 0)
             if length <= 0 or length > MAX_BODY:
                 return self._reply(400, "bad body")
@@ -1871,9 +1939,9 @@ def make_handler(intake, store=None):
             # Posh times out webhooks at ~10 s (HTTP 499) and backs off / drops
             # deliveries after repeated timeouts; the child-event page lookup can
             # take far longer. Ack at once and process on a background thread.
-            def _run(p=payload):
+            def _run(p=payload, b=brand):
                 try:
-                    code, text = intake.accept(p)
+                    code, text = intake.accept(p, brand=b)
                     if receipt:
                         queue_service.finish_intake(receipt, code, text)
                     log.info("Posh webhook order %s processed: %s %s", p.get("order_number"), code, text)
@@ -1881,7 +1949,7 @@ def make_handler(intake, store=None):
                     log.exception("Posh webhook failed (order %s)", p.get("order_number"))
             if os.environ.get("POSH_WEBHOOK_SYNC", "").strip().lower() in ("1", "true", "yes"):
                 try:
-                    code, text = intake.accept(payload)
+                    code, text = intake.accept(payload, brand=brand)
                     if receipt:
                         queue_service.finish_intake(receipt, code, text)
                 except Exception:
@@ -1898,6 +1966,7 @@ def serve(intake, port=None, host="0.0.0.0", store=None):
     port = int(port if port is not None else os.environ.get("PORT", "8080"))
     server = ThreadingHTTPServer((host, port), make_handler(intake, store))
     threading.Thread(target=server.serve_forever, name="posh-webhook", daemon=True).start()
-    log.info("Posh webhook listening on :%d (POST /webhooks/posh, GET /healthz, /dashboard, /newsletter/optin, /unsubscribe, /newsletter/export)%s", server.server_address[1],
+    log.info("Posh webhook listening on :%d (POST /webhooks/posh brand=%s, GET /healthz, /dashboard, /newsletter/optin, /unsubscribe, /newsletter/export)%s",
+             server.server_address[1], default_brand(),
              "" if expected_token() else " - POSH_WEBHOOK_TOKEN not set, every webhook will be rejected")
     return server

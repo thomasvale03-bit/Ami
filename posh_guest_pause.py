@@ -18,6 +18,11 @@ Bookings, team@ summaries, guest-list adds, and website/direct guests are
 never paused. A confirmation this switch skips is recorded on the job and
 is not sent later, including after the switch is turned back off. Follow-ups
 resume for confirmations that were actually sent once the switch is off.
+
+GuestlistGo Posh orders (source / brand / hold_brand guestlistgo) do not use
+this switch. They use GUESTLISTGO_PAUSE_POSH_GUEST_EMAILS, which defaults to
+empty (send every GuestlistGo Posh confirmation). Playmaker's 7-day follow-up
+never sends for a GuestlistGo confirmation.
 """
 import logging
 import os
@@ -26,6 +31,8 @@ import re
 log = logging.getLogger("amy.posh_pause")
 
 ENV = "PAUSE_POSH_GUEST_EMAILS"
+# Separate from the Playmaker list. Empty (the default) sends every club.
+GUESTLISTGO_ENV = "GUESTLISTGO_PAUSE_POSH_GUEST_EMAILS"
 _OFF = frozenset({"", "0", "false", "no", "off"})
 _ALL = frozenset({"1", "true", "yes", "on", "all", "*"})
 # Saved on completion evidence so the queue can finish without a guest receipt.
@@ -45,14 +52,17 @@ def _tokens(text):
     return re.findall(r"[a-z0-9]+", folded)
 
 
-def pause_scope():
+def pause_scope(env=None):
     """``None`` (off), ``"all"``, or a tuple of keyword token-tuples.
 
     A keyword is one comma-separated club name (``tao``, ``liv beach``).
     Blanket words apply only when they are the entire value, so a list is
-    never read as "pause everything".
+    never read as "pause everything". ``env`` selects the switch. The default
+    is PAUSE_POSH_GUEST_EMAILS (Playmaker Posh). GuestlistGo orders read
+    GUESTLISTGO_PAUSE_POSH_GUEST_EMAILS instead.
     """
-    raw = os.environ.get(ENV, "").strip().lower()
+    name = ENV if env is None else env
+    raw = os.environ.get(name, "").strip().lower()
     if raw in _OFF:
         return None
     if raw in _ALL:
@@ -157,14 +167,16 @@ def clubs_of(raw):
     return [event] if event else []
 
 
-def clubs_paused(names):
+def clubs_paused(names, scope=None):
     """True when every named club is paused and at least one club is named.
 
     Blanket pause does not use this: an empty name list still pauses every
     Posh order. A mix (LIV booked beside Marquee Dayclub) is not paused, so
-    the club that should still get mail does.
+    the club that should still get mail does. ``scope`` defaults to the
+    Playmaker switch.
     """
-    scope = pause_scope()
+    if scope is None:
+        scope = pause_scope()
     if scope is None:
         return False
     if scope == "all":
@@ -183,26 +195,54 @@ def is_posh(raw):
     return isinstance(posh, dict) and bool(str(posh.get("order_number") or "").strip())
 
 
+def _order_brand(raw):
+    """'guestlistgo' or 'playmaker' for this request. Playmaker if it can't be read."""
+    try:
+        from worker_brand import job_brand
+        return job_brand(raw)
+    except Exception:
+        log.debug("Posh pause could not read the order brand", exc_info=True)
+        return "playmaker"
+
+
+def scope_for(raw):
+    """Pause scope for this order. GuestlistGo has its own switch."""
+    if _order_brand(raw) == "guestlistgo":
+        return pause_scope(GUESTLISTGO_ENV)
+    return pause_scope()
+
+
 def guest_suppressed(raw, clubs=None):
     """True when this request's guest-facing mail is paused right now.
 
     ``clubs`` is the target the email is about: the booked venue after a
     fallback, the held venue, or the tickets venue. Omit it to use the
     clubs on the request. Website and direct guests are never suppressed.
+
+    PAUSE_POSH_GUEST_EMAILS applies to Playmaker Posh orders only.
+    GuestlistGo Posh orders use GUESTLISTGO_PAUSE_POSH_GUEST_EMAILS, which
+    is empty unless set, so those confirmations send.
     """
     if not is_posh(raw):
         return False
-    scope = pause_scope()
+    scope = scope_for(raw)
     if scope is None:
         return False
     if scope == "all":
         return True
     names = clubs_of(raw) if clubs is None else clubs
-    return clubs_paused(names)
+    return clubs_paused(names, scope)
 
 
 def source_for(raw):
-    """Stable source tag stored on a branded send (``posh``, ``website``, ...)."""
+    """Stable source tag stored on a branded send (``posh``, ``guestlistgo``, ...).
+
+    A GuestlistGo Posh order is tagged guestlistgo so Playmaker's follow-up
+    skips it, even though the nested Posh order number still makes it a Posh
+    checkout for booking and dedupe.
+    """
+    if _order_brand(raw) == "guestlistgo":
+        return "guestlistgo"
     if is_posh(raw):
         return "posh"
     src = str((raw or {}).get("source") or "").strip().lower()
@@ -347,6 +387,14 @@ def coverage_venues(conf, coverage):
     return found
 
 
+def confirmation_is_guestlistgo(conf):
+    """True when this confirmation is GuestlistGo, by source, subject, or sender."""
+    if _confirmation_source(conf) == "guestlistgo":
+        return True
+    blob = " ".join(str((conf or {}).get(k) or "") for k in ("subject", "from")).lower()
+    return "guestlistgo" in blob or "confirmations@guestlistgo.me" in blob
+
+
 def followup_paused(conf, coverage):
     """True when this Posh confirmation's 7-day follow-up must not send.
 
@@ -354,7 +402,11 @@ def followup_paused(conf, coverage):
     when every club on it (or, if the email named none, every club on the
     matching Posh job) is paused. A LIV confirmation is kept. An unknown
     club is kept too, so a list never swallows a venue it does not name.
+    GuestlistGo confirmations are not paused here. Playmaker's follow-up
+    skips them on its own, including clubs on the Playmaker pause list.
     """
+    if confirmation_is_guestlistgo(conf):
+        return False
     if not is_posh_confirmation(conf, coverage):
         return False
     scope = pause_scope()

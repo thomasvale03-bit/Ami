@@ -10,18 +10,20 @@ each other's in-flight booking.
 import os
 
 
+def _guestlistgo_token(value):
+    if not isinstance(value, str):
+        value = str(value or "")
+    return value.replace(" ", "").lower() == "guestlistgo"
+
+
 def job_brand(raw):
-    """'guestlistgo' or 'playmaker'. Same rules as worker_emails.hold_brand."""
+    """'guestlistgo' or 'playmaker'. Same rules as worker_emails.hold_brand.
+
+    source, promoter, brand, or hold_brand equal to guestlistgo (spaces
+    ignored, any case) is GuestlistGo. Everything else is Playmaker.
+    """
     raw = raw or {}
-    source = raw.get("source")
-    promoter = (raw.get("promoter") or "")
-    brand = (raw.get("brand") or "")
-    if not isinstance(promoter, str):
-        promoter = str(promoter)
-    if not isinstance(brand, str):
-        brand = str(brand)
-    if source == "guestlistgo" or promoter.replace(" ", "").lower() == "guestlistgo" \
-            or brand.lower() == "guestlistgo":
+    if any(_guestlistgo_token(raw.get(key)) for key in ("source", "promoter", "brand", "hold_brand")):
         return "guestlistgo"
     return "playmaker"
 

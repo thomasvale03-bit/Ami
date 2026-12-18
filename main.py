@@ -698,7 +698,7 @@ def process_one_request(raw, dry_run=True, today=None, now=None):
 
     if request["end_date"] < today.isoformat():
         issue = f"Every requested night ({request['start_date']} to {request['end_date']}) has already passed."
-        if raw.get("source") == "Posh":
+        if posh.is_posh_order(raw):
             issue += (" For a Posh signup this usually means a recurring Posh event reporting its "
                       "first date, so the night the guest wants is unknown.")
         return {"status": "action_needed", "issue": issue,
@@ -1388,7 +1388,7 @@ def _notify_exception(message_id, raw, issue, dry_run=False, track=True):
     else:
         amyi.mark_job()
     amyi.notify(
-        "posh_exception" if raw.get("source") == "Posh" else "exception",
+        "posh_exception" if posh.is_posh_order(raw) else "exception",
         name=raw.get("name", ""),
         email=raw.get("email", ""),
         phone=raw.get("phone", "") or p.get("phone", ""),
@@ -1486,6 +1486,10 @@ def _handle_message(service, message_id, dry_run, labels, allowlist=None):
                         f"could not be looked up, so the night ({raw.get('start_date')}) is a guess. "
                         "Not booked automatically.",
                         "Check the order in Posh for the real night and register this guest manually.")
+        # Brand lines on the webhook body (BRAND / SOURCE) set source, brand,
+        # and hold_brand. Re-apply after the webhook annotations so a
+        # GuestlistGo order stays guestlistgo on the queued job.
+        posh.apply_intake_brand(raw, body)
         order = raw["posh"].get("order_number")
         log.info("%s: source POSH, order %s, event %r, ticket %r", message_id, order or "(none)",
                  raw["posh"].get("event_name"), raw["posh"].get("ticket"))
@@ -1512,13 +1516,13 @@ def _handle_message(service, message_id, dry_run, labels, allowlist=None):
     # do not enqueue a Vegas booking job. Recurring-date review and missing
     # TAO consent must not block these confirmations.
     if non_vegas_venue_problem(raw) == "scottsdale":
-        if raw.get("source") == "Posh":
+        if posh.is_posh_order(raw):
             order = (raw.get("posh") or {}).get("order_number")
             if gmail_client.posh_order_already_handled(service, order, message_id):
                 log.info("%s: POSH order %s was already processed; not confirming it again", message_id, order)
                 _close_stuck_email_only(message_id, confirmed=False)
                 return gmail_client.PROCESSED_LABEL
-        if raw.get("form_ref") and raw.get("source") != "Posh":
+        if raw.get("form_ref") and not posh.is_posh_order(raw):
             if (raw["form_ref"] in _WEBSITE_REFS_SEEN
                     or (not dry_run and gmail_client.website_ref_already_handled(service, raw["form_ref"], message_id))):
                 log.info("%s: website submission %s was already processed; not confirming it again", message_id, raw["form_ref"])
@@ -1548,10 +1552,10 @@ def _handle_message(service, message_id, dry_run, labels, allowlist=None):
                  message_id)
         return gmail_client.PROCESSED_LABEL
 
-    if raw.get("form_ref") and raw.get("source") != "Posh":
+    if raw.get("form_ref") and not posh.is_posh_order(raw):
         _WEBSITE_REFS_SEEN.add(raw["form_ref"])
 
-    if raw.get("source") != "Posh" and not dry_run:
+    if not posh.is_posh_order(raw) and not dry_run:
         amyi.defer_contact_form(name=raw.get("name", ""), email=raw.get("email", ""),
                     venue=raw.get("venues") or [], phone=raw.get("phone", ""),
                     event=raw.get("event", "") or ", ".join(raw.get("venues") or []),
@@ -1559,8 +1563,8 @@ def _handle_message(service, message_id, dry_run, labels, allowlist=None):
                     dates=[d for d in (raw.get("start_date"), raw.get("end_date")) if d],
                     ref=message_id)
 
-    if raw.get("source") == "Posh":
-        order = raw["posh"].get("order_number")
+    if posh.is_posh_order(raw):
+        order = (raw.get("posh") or {}).get("order_number")
         if gmail_client.posh_order_already_handled(service, order, message_id):
             log.info("%s: POSH order %s was already processed; not booking it again", message_id, order)
             return gmail_client.PROCESSED_LABEL
@@ -1575,13 +1579,13 @@ def _handle_message(service, message_id, dry_run, labels, allowlist=None):
         _notify_exception(message_id, raw, issue, dry_run)
         return gmail_client.EXCEPTION_LABEL
 
-    if raw.get("_action_needed") or (raw.get("source") == "Posh" and not posh.consent_on_file()):
+    if raw.get("_action_needed") or (posh.is_posh_order(raw) and not posh.consent_on_file()):
         issue, action = raw.get("_action_needed") or (
             "Posh signup: no documented 21+ confirmation and guest-list authorization "
             "(required by the TAO authorization) — not booked automatically.",
             "Register manually if appropriate, or set POSH_CONSENT_ON_FILE=true once the "
             "Posh checkout collects that consent.")
-        details = posh_summary(raw) if raw.get("source") == "Posh" else ""
+        details = posh_summary(raw) if posh.is_posh_order(raw) else ""
         team_alert(service, message_id, raw, [internal_action_needed(
             raw.get("name", "(unknown)"), raw.get("email", "(unknown)"),
             venue=", ".join(raw.get("venues") or []) or "(none specified)",
