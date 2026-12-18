@@ -102,7 +102,7 @@ def run_message(monkeypatch, message_id, body, *, send_ok=True, already_handled=
     hold an open legacy row, and /queue/claim must already succeed."""
     seen = {'during_guest_send': None}
 
-    def fake_send(service, mid, to, subject, text, html, dedupe_query=None):
+    def fake_send(service, mid, to, subject, text, html, dedupe_query=None, source=None):
         if to != rules.PLAYMAKER_EMAIL and seen['during_guest_send'] is None:
             s = q.store()
             assert job_tracker.get(message_id) is None

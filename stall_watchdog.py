@@ -264,7 +264,8 @@ def _finish_submitted(worker, job, booked):
     try:
         # Confirm what is booked now (guest never waits on the other nights);
         # nights booked later go out as one "Updated:" confirmation.
-        evidence["email_receipts"] = worker._send_emails(job, ref, token, raw, bookings)
+        worker._apply_email_receipts(
+            evidence, job, ref, worker._send_emails(job, ref, token, raw, bookings))
     except bw.Stop as stop:
         # e.g. confirm_retry on a 429: the queue retries the confirmation only.
         worker._finish_stop(ref, token, raw, stop)
