@@ -63,6 +63,8 @@ LEASE_STALE_SECONDS = 30 * 60
 NEW_EXCEPTION_SECONDS = 26 * 3600
 DEDUPE_SECONDS = 6 * 3600
 SWEEP_STATES = ("queued", "pending", "retry")      # 'pending' kept for API compatibility
+# Sentinel so Monitor(brand=None) can mean "no brand" without reading the env.
+_UNSET = object()
 RUNNABLE_STATES = ("queued", "pending")
 EXCEPTION_STATES = ("manual", "submission_uncertain", "needs_review")
 CLAIMED_STATES = ("assigned", "claimed", "running", "awaiting_human_verification")
@@ -172,15 +174,27 @@ def system_item(problem, reason, tried="", since=None, now=None):
 
 # --- alert env + delivery -----------------------------------------------------
 
-def load_alert_env(path=None):
-    """Read AMYI_WEBHOOK_URL/AUTH from the process env, else the alert env file
-    (KEY=VALUE lines). Re-read on every send so a new file needs no restart."""
-    url, auth = os.environ.get("AMYI_WEBHOOK_URL", ""), os.environ.get("AMYI_WEBHOOK_AUTH", "")
-    if url:
-        return url, auth
-    path = Path(path or os.environ.get("AMY_ALERT_ENV", DEFAULT_ALERT_ENV))
+def alert_env_path(path=None):
+    """This worker's alert file, never a sibling worker's.
+
+    AMY_ALERT_ENV wins. Otherwise the alert.env next to AMY_WORKER_DIR
+    (/workspace/guestlistgo-worker/data -> .../guestlistgo-worker/alert.env).
+    The historical default is only used when neither is set.
+    """
+    if path:
+        return Path(path)
+    explicit = os.environ.get("AMY_ALERT_ENV", "").strip()
+    if explicit:
+        return Path(explicit)
+    work = os.environ.get("AMY_WORKER_DIR", "").strip()
+    if work:
+        return Path(work).parent / "alert.env"
+    return Path(DEFAULT_ALERT_ENV)
+
+
+def _read_alert_file(path):
     try:
-        lines = path.read_text().splitlines()
+        lines = Path(path).read_text().splitlines()
     except OSError:
         return "", ""
     vals = {}
@@ -197,6 +211,23 @@ def load_alert_env(path=None):
             pass
         vals[k] = v
     return vals.get("AMYI_WEBHOOK_URL", ""), vals.get("AMYI_WEBHOOK_AUTH", "")
+
+
+def load_alert_env(path=None):
+    """Webhook URL/auth for this worker only.
+
+    An explicit path is read as-is (a missing file is unconfigured, not the
+    other worker's env). Otherwise the worker's own alert file wins over
+    AMYI_WEBHOOK_URL already exported in the process, so a GuestlistGo worker
+    cannot fire AMYI's webhook from a leaked parent environment. The file is
+    re-read on every send.
+    """
+    if path is not None:
+        return _read_alert_file(path)
+    file_url, file_auth = _read_alert_file(alert_env_path())
+    if file_url:
+        return file_url, file_auth
+    return os.environ.get("AMYI_WEBHOOK_URL", ""), os.environ.get("AMYI_WEBHOOK_AUTH", "")
 
 
 def default_sender(payload, env_path=None):
@@ -232,11 +263,21 @@ class Dedupe:
 class Monitor:
     def __init__(self, api, work_dir, *, clock=time.time, sender=None, dry_run=False,
                  sweep_every=SWEEP_SECONDS, audit_every=AUDIT_SECONDS, browser=None,
-                 browser_plain=None, pickup_allowed=None):
+                 browser_plain=None, pickup_allowed=None, brand=_UNSET, exclude_brands=_UNSET):
         self.pickup_allowed = pickup_allowed or (lambda ts: True)
         self.polls = self.pickups = 0
         self.backoff_until = 0.0
         self._warned = {}
+        if brand is _UNSET and exclude_brands is _UNSET:
+            from worker_brand import scope_from_env
+            brand, exclude_brands = scope_from_env()
+        else:
+            if brand is _UNSET:
+                brand = None
+            if exclude_brands is _UNSET:
+                exclude_brands = ()
+        self.brand = brand or None
+        self.exclude_brands = frozenset(exclude_brands or ())
         self.api, self.dir, self.clock, self.dry_run = api, Path(work_dir), clock, dry_run
         self.sender = sender or default_sender
         self.sweep_every, self.audit_every = sweep_every, audit_every
@@ -251,6 +292,22 @@ class Monitor:
         self.queue_error_since = None
         self.queue_error_last = ""
         self.active_file = self.dir / "alert_active.json"
+
+    def in_scope(self, job):
+        """False for the other brand's jobs. No filter means every job."""
+        if not self.brand and not self.exclude_brands:
+            return True
+        from worker_brand import in_scope
+        return in_scope((job or {}).get("raw") or {}, self.brand, self.exclude_brands)
+
+    def _watches_posh(self):
+        """Posh sign-ups are Playmaker-branded. A GuestlistGo-only worker must
+        not alert that Posh went silent."""
+        if self.brand == "guestlistgo":
+            return False
+        if "playmaker" in self.exclude_brands:
+            return False
+        return True
 
     # -- schedule --
     def tick(self, run_pickup, now=None):
@@ -292,7 +349,7 @@ class Monitor:
                                      f"({self.queue_error_last}); no jobs can be picked up",
                                      tried="worker keeps polling every 75 s", since=self.queue_error_since, now=now))
         local = datetime.fromtimestamp(now, PHOENIX)
-        if local.weekday() in (4, 5) and POSH_WATCH_HOURS[0] <= local.hour < POSH_WATCH_HOURS[1]:
+        if self._watches_posh() and local.weekday() in (4, 5) and POSH_WATCH_HOURS[0] <= local.hour < POSH_WATCH_HOURS[1]:
             posh = [float(j.get("created") or 0) for j in jobs
                     if (j.get("raw") or {}).get("posh") or str((j.get("raw") or {}).get("source", "")).lower() == "posh"]
             last = max(posh, default=0.0)
@@ -328,6 +385,8 @@ class Monitor:
                 continue
             self.queue_error_since = None
             for job in (body or {}).get("jobs") or []:
+                if not self.in_scope(job):
+                    continue
                 if float(job.get("due") or 0) <= now:
                     due.append(job)
         return due
@@ -400,6 +459,7 @@ class Monitor:
         return self._report(items, now)
 
     def find_problems(self, jobs, now):
+        jobs = [job for job in jobs if self.in_scope(job)]
         today = datetime.fromtimestamp(now, PHOENIX).date()
         last_pickup = read_last_pickup(self.dir)
         requeued = {k: v for k, v in _read_json(self.requeue_file, {}).items()

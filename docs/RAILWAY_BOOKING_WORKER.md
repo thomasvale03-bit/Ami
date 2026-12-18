@@ -127,6 +127,43 @@ So the fix is `AMY_BROWSER_LAUNCH=plain` (browser_host.py): Chrome started
 normally, no Playwright automation flags. Nothing clicks or solves the check.
 Untested from Railway's datacenter IPs.
 
+## Two workers on one box
+
+AMYI's Playmaker worker and a GuestlistGo worker share the queue and the TAO
+lock, and nothing else.
+
+| | Playmaker (AMYI) | GuestlistGo |
+|---|---|---|
+| launcher | `tools/run_worker_box.sh` | `tools/run_glg_worker_box.sh` |
+| brand env | `AMY_WORKER_EXCLUDE_BRANDS=guestlistgo` | `AMY_WORKER_BRAND=guestlistgo` |
+| state | `/workspace/amy-worker` | `/workspace/guestlistgo-worker` |
+| Chrome profile | `/workspace/worker-profile` | `/workspace/guestlistgo-worker-profile` |
+| CDP | `9335` | `9345` |
+| runtime | `/tmp/amy-worker-runtime` | `/tmp/glg-worker-runtime` |
+| settings | `/home/box/.config/amy-worker.env` | `/home/box/.config/guestlistgo-worker.env` |
+| alerts | `/workspace/amy-worker/alert.env` | `/workspace/guestlistgo-worker/alert.env` |
+
+`stop` kills only that launcher's pid files and the Chrome/dbus whose command
+line contains that worker's state dir, profile, or runtime. The shared lock
+stays `/workspace/.tao_browser.lock` (`AMY_WORKER_BOX_LOCK=true`).
+
+Deploy order on the box:
+
+1. Deploy this queue API to Railway first. An old API ignores `brand` /
+   `exclude_brand` and will still hand an in-flight job to either worker.
+2. Put `AMY_WORKER_EXCLUDE_BRANDS=guestlistgo` in
+   `/home/box/.config/amy-worker.env` and restart AMYI
+   (`tools/run_worker_box.sh stop` then `start`). Confirm `status` shows
+   `exclude=guestlistgo` and port `9335`.
+3. Write GuestlistGo's env file and its own alert webhook
+   (`tools/run_glg_worker_box.sh alert-env` with the GuestlistGo webhook, not
+   AMYI's). Then `tools/run_glg_worker_box.sh start`.
+4. Confirm the two `status` commands show different pids, ports, and profiles.
+   Stopping one must leave the other running.
+
+Until step 2 is done, do not start the GuestlistGo worker. Until step 1 is
+done, do not restart AMYI with the exclude filter (the old API would ignore it).
+
 ## Running on the Grok Bot box (recommended first)
 `tools/run_worker_box.sh start|stop|status|ensure`
 * Own Chrome + own profile (`/workspace/worker-profile`) in a private Xvfb; it

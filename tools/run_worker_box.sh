@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Run the AMY booking worker on the Grok Bot box as a background process.
-# Usage: tools/run_worker_box.sh start|stop|status|ensure|kick
+# Run one AMY booking worker on the Grok Bot box as a background process.
+# Usage: tools/run_worker_box.sh start|stop|status|ensure|kick|run-now|alert-env
 #   ensure = start only if not running (safe to call from a routine after a box restart)
 #   kick   = ensure running, then ask for an immediate pickup unless it is the quiet
 #            window (Thu-Sun 1 AM Pacific-10 AM Phoenix). The worker itself polls the
@@ -9,26 +9,121 @@
 #            cheap no-op.
 #   run-now = owner-requested pickup outside the schedule: works the whole queue
 #            (batches of 25, one guest at a time). Only when Thomas asks.
+#
+# Two workers can share this box. Stop, status, kick, and run-now touch only this
+# worker's pid files, state dir, Chrome profile, CDP port, and runtime dir.
+# They never pkill the other brand's stall_watchdog, booking_worker, or Chrome.
+# The TAO lock stays shared (AMY_WORKER_BOX_LOCK=true, /workspace/.tao_browser.lock)
+# so the two workers and AMYI still take turns in the browser.
+#
+# AMYI (Playmaker) defaults:
+#   home /workspace/amy-worker
+#   AMY_WORKER_DIR=/workspace/amy-worker/data
+#   Chrome profile /workspace/worker-profile, CDP 9335, runtime /tmp/amy-worker-runtime
+#   env /home/box/.config/amy-worker.env
+#   On the shared box set AMY_WORKER_EXCLUDE_BRANDS=guestlistgo in that env file
+#   so this worker does not claim GuestlistGo jobs.
+# GuestlistGo uses tools/run_glg_worker_box.sh (port 9345, its own dirs).
+#
 # Secrets are read from files (never put on the command line):
 #   /home/box/agent-data/amy-queue-client/api-token      -> AMY_QUEUE_API_TOKEN
 #   /home/box/.config/amy_branded_send_token              -> BRANDED_SEND_TOKEN
-# Settings: /home/box/.config/amy-worker.env (KEY=VALUE lines, mode 600), e.g.
+# Settings: $AMY_WORKER_ENV_FILE (KEY=VALUE lines, mode 600), e.g.
 #   AMY_WORKER_MODE=dry-run         (live also needs AMY_WORKER_LIVE_CONFIRM=yes)
 #   AMY_WORKER_DRAIS=true
+#   AMY_WORKER_EXCLUDE_BRANDS=guestlistgo
 #   SPEAKEASY_EMAIL=... SPEAKEASY_PASSWORD=...
-#   URVENUE_EMAIL=info@playmakerentertainment.com URVENUE_PASSWORD=...  (LIV / XS / Encore on urvenue.me)
-# Monitor alerts (in-worker sweep/audit, worker_monitor.py): /workspace/amy-worker/alert.env
-#   (mode 600) with AMYI_WEBHOOK_URL=... and AMYI_WEBHOOK_AUTH=<full Authorization value>.
-#   Sourced at start; the monitor also re-reads it before each alert, so no restart
-#   is needed. `alert-env` writes it from those two env vars without printing them.
+#   URVENUE_EMAIL=info@playmakerentertainment.com URVENUE_PASSWORD=...
+# Monitor alerts: $AMY_ALERT_ENV (default $AMY_WORKER_HOME/alert.env, mode 600)
+#   with AMYI_WEBHOOK_URL=... and AMYI_WEBHOOK_AUTH=<full Authorization value>.
+#   Each worker has its own file. `alert-env` writes that file from the shell
+#   without printing the values. A leaked webhook in the parent shell is ignored.
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-RUN=/workspace/amy-worker
+
+# Paths the wrapper (or the operator) exported. The env file may override them.
+RUN="${AMY_WORKER_HOME:-/workspace/amy-worker}"
+ENV_FILE="${AMY_WORKER_ENV_FILE:-/home/box/.config/amy-worker.env}"
+if [[ -f "$ENV_FILE" ]]; then
+  set -a
+  # shellcheck disable=SC1090
+  . "$ENV_FILE"
+  set +a
+fi
+RUN="${AMY_WORKER_HOME:-$RUN}"
+DATA="${AMY_WORKER_DIR:-$RUN/data}"
+PROFILE="${AMY_BROWSER_PROFILE:-/workspace/worker-profile}"
+RUNTIME="${AMY_BROWSER_RUNTIME_DIR:-/tmp/amy-worker-runtime}"
+CDP_PORT="${AMY_BROWSER_CDP_PORT:-9335}"
+BROWSER_LOG="${AMY_BROWSER_LOG:-$RUN/chrome.log}"
+ALERT_ENV="${AMY_ALERT_ENV:-$RUN/alert.env}"
 PIDFILE="$RUN/worker.pid"
 LOG="$RUN/worker.log"
-DATA="${AMY_WORKER_DIR:-$RUN/data}"
-ALERT_ENV="${AMY_ALERT_ENV:-$RUN/alert.env}"
 mkdir -p "$RUN" && chmod 700 "$RUN"
+
+re_escape() {
+  # pkill -f matches an extended regex. Keep path dots from matching other workers.
+  printf '%s' "$1" | sed -e 's/[][(){}.^$*+?|\\]/\\&/g'
+}
+
+cmdline() {
+  local pid="$1"
+  [[ "$pid" =~ ^[0-9]+$ && -r "/proc/$pid/cmdline" ]] || return 1
+  tr '\0' ' ' < "/proc/$pid/cmdline"
+}
+
+owns_pid() {
+  # True when this pid's command line is this worker, not the other brand.
+  local cmd
+  cmd="$(cmdline "$1" 2>/dev/null || true)"
+  [[ -n "$cmd" ]] || return 1
+  case "$cmd" in
+    *"$DATA"*|*"user-data-dir=$PROFILE"*|*"$RUNTIME"*) return 0 ;;
+  esac
+  return 1
+}
+
+signal_pid() {
+  local pid="$1"
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 0
+  kill -0 "$pid" 2>/dev/null || return 0
+  kill "$pid" 2>/dev/null || true
+  local pgid
+  pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)"
+  # Only a session leader (the booking worker's start_new_session). Killing an
+  # unrelated process group would take the other worker with it.
+  if [[ -n "$pgid" && "$pgid" == "$pid" ]]; then
+    kill -- "-$pid" 2>/dev/null || true
+  fi
+}
+
+kill_descendants() {
+  local pid="$1" child
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 0
+  for child in $(ps -o pid= --ppid "$pid" 2>/dev/null || true); do
+    kill_descendants "$child"
+  done
+  signal_pid "$pid"
+}
+
+kill_tree() {
+  local pid="$1"
+  owns_pid "$pid" || return 0
+  local child
+  for child in $(ps -o pid= --ppid "$pid" 2>/dev/null || true); do
+    kill_descendants "$child"
+  done
+  signal_pid "$pid"
+}
+
+pkill_scoped() {
+  local signal="${1:-}" pattern="$2"
+  if [[ -n "$signal" ]]; then
+    pkill "$signal" -f "$pattern" 2>/dev/null || true
+  else
+    pkill -f "$pattern" 2>/dev/null || true
+  fi
+}
 
 running() { [[ -f "$PIDFILE" ]] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }
 
@@ -36,43 +131,60 @@ start() {
   if running; then echo "already running (pid $(cat "$PIDFILE"))"; return 0; fi
   (
     set -a
-    [[ -f /home/box/.config/amy-worker.env ]] && . /home/box/.config/amy-worker.env
+    # Drop a webhook inherited from the other worker's shell, then load this
+    # worker's own env file and alert file (alert file wins on a later source).
+    unset AMYI_WEBHOOK_URL AMYI_WEBHOOK_AUTH
+    [[ -f "$ENV_FILE" ]] && . "$ENV_FILE"
     [[ -f "$ALERT_ENV" ]] && . "$ALERT_ENV"
     AMY_ALERT_ENV="$ALERT_ENV"
+    AMY_WORKER_HOME="$RUN"
+    AMY_WORKER_DIR="$DATA"
+    AMY_BROWSER_PROFILE="$PROFILE"
+    AMY_BROWSER_CDP_PORT="$CDP_PORT"
+    AMY_BROWSER_RUNTIME_DIR="$RUNTIME"
+    AMY_BROWSER_LOG="$BROWSER_LOG"
     AMY_QUEUE_API_TOKEN="$(cat /home/box/agent-data/amy-queue-client/api-token)"
     [[ -f /home/box/.config/amy_branded_send_token ]] && BRANDED_SEND_TOKEN="$(cat /home/box/.config/amy_branded_send_token)"
     AMY_BROWSER_LAUNCH=plain                       # plain Chrome + CDP (passes Cloudflare)
-    AMY_BROWSER_PROFILE="${AMY_BROWSER_PROFILE:-/workspace/worker-profile}"   # NOT the computerUse profile
     CHROMIUM_PATH="${CHROMIUM_PATH:-/usr/bin/google-chrome}"
-    AMY_WORKER_DIR="${AMY_WORKER_DIR:-$RUN/data}"
-    AMY_WORKER_BOX_LOCK=true                       # share /workspace/.tao_browser.lock with AMYI
+    AMY_WORKER_BOX_LOCK=true                       # share /workspace/.tao_browser.lock with AMYI and the other brand
+    # Do not set TAO_LOCK_DIR. Both workers serialize on the one shared lock.
     set +a
     unset DISPLAY                                  # private Xvfb; never draws on a desktop
     cd "$REPO"
     # Supervisor: stall watchdog runs the worker and restarts it if a pickup
     # writes no progress for AMY_WORKER_STALL_SECONDS (default 30 min). If the
     # watchdog itself exits, bash restarts it at most once a minute.
-    nohup bash -c 'while true; do python3 stall_watchdog.py --supervise; echo "worker exited $? at $(date)"; sleep 60; done' \
+    # --worker-dir is on the command line so stop can match this worker only.
+    nohup bash -c 'while true; do python3 stall_watchdog.py --supervise --worker-dir "$AMY_WORKER_DIR"; echo "worker exited $? at $(date)"; sleep 60; done' \
       >> "$LOG" 2>&1 &
     echo $! > "$PIDFILE"
   )
-  echo "started (pid $(cat "$PIDFILE")), log $LOG"
+  echo "started (pid $(cat "$PIDFILE")), log $LOG, port $CDP_PORT, profile $PROFILE"
 }
 
 stop() {
-  if running; then
-    pkill -P "$(cat "$PIDFILE")" 2>/dev/null || true
-    kill "$(cat "$PIDFILE")" 2>/dev/null || true
-  fi
-  # The worker runs in its own session (start_new_session), so killing the bash
-  # loop's children does not reach it: stop any leftover supervisor/worker too,
-  # or an orphaned old worker keeps running pickups next to the new one.
-  pkill -f "stall_watchdog.py --supervise" 2>/dev/null || true
-  pkill -f "booking_worker.py --loop" 2>/dev/null || true
+  local pidfile pid
+  for pidfile in "$RUN/booking.pid" "$RUN/watchdog.pid" "$PIDFILE" "$RUN/chrome.pid" "$RUN/dbus.pid"; do
+    [[ -f "$pidfile" ]] || continue
+    pid="$(cat "$pidfile" 2>/dev/null || true)"
+    kill_tree "$pid"
+  done
+  # Orphans whose pid file was lost. The pattern includes this worker's own
+  # state dir, Chrome profile, or dbus runtime — never every booking_worker.
+  local data_re profile_re runtime_re
+  data_re="$(re_escape "$DATA")"
+  profile_re="$(re_escape "$PROFILE")"
+  runtime_re="$(re_escape "$RUNTIME")"
+  # Trailing boundary so /workspace/worker-profile does not match a longer path.
+  pkill_scoped "" "stall_watchdog.py --supervise --worker-dir ${data_re}( |$)"
+  pkill_scoped "" "booking_worker.py --loop --worker-dir ${data_re}( |$)"
   sleep 1
-  pkill -9 -f "booking_worker.py --loop" 2>/dev/null || true
-  pkill -f "user-data-dir=${AMY_BROWSER_PROFILE:-/workspace/worker-profile}" 2>/dev/null || true
-  rm -f "$PIDFILE"; echo stopped
+  pkill_scoped "-9" "booking_worker.py --loop --worker-dir ${data_re}( |$)"
+  pkill_scoped "" "user-data-dir=${profile_re}( |$)"
+  pkill_scoped "" "dbus-daemon --session --nofork --address=unix:path=${runtime_re}/bus( |$)"
+  rm -f "$PIDFILE" "$RUN/booking.pid" "$RUN/watchdog.pid" "$RUN/chrome.pid" "$RUN/dbus.pid"
+  echo stopped
 }
 
 kick() {
@@ -107,6 +219,13 @@ case "${1:-}" in
   ensure) running && echo "running (pid $(cat "$PIDFILE"))" || start ;;
   stop) stop ;;
   alert-env) alert_env ;;
-  status) running && echo "running (pid $(cat "$PIDFILE"))" || echo "not running"; tail -n 5 "$LOG" 2>/dev/null || true ;;
+  status)
+    if running; then
+      echo "running (pid $(cat "$PIDFILE")) brand=${AMY_WORKER_BRAND:-} exclude=${AMY_WORKER_EXCLUDE_BRANDS:-${AMY_WORKER_EXCLUDE_BRAND:-}} port=${CDP_PORT} profile=${PROFILE} data=${DATA}"
+    else
+      echo "not running"
+    fi
+    tail -n 5 "$LOG" 2>/dev/null || true
+    ;;
   *) echo "usage: $0 start|stop|status|ensure|kick|run-now|alert-env" >&2; exit 2 ;;
 esac
