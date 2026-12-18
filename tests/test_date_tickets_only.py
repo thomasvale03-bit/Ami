@@ -84,7 +84,7 @@ def test_tickets_only_email_is_warm_and_branded():
     assert "skip" not in p["text"].lower() and "skip" not in p["html"].lower()
     assert "702" not in p["text"] and "$" not in p["text"]
     q = worker_emails.tickets_only_email({"source": "guestlistgo"}, req, items)
-    assert q["from"] == "confirmations@guestlistgo.me" and q["bcc"] == TEAM
+    assert q["from"] == "confirmations@guestlistgo.me" and "bcc" not in q and "cc" not in q
     assert "playmaker" not in (q["text"] + q["html"]).lower()
     assert "GuestlistGo" in q["text"]
     assert q["subject"] == p["subject"]  # stable dedupe key, independent of brand
@@ -290,7 +290,7 @@ def test_nye_tickets_only_email_lists_every_venue_link():
     assert "skip" not in p["text"].lower() and "skip" not in p["html"].lower()
     assert "702" not in p["text"] and "$" not in p["text"]
     q = worker_emails.tickets_only_email({"source": "guestlistgo"}, req, _nye_items())
-    assert q["from"] == "confirmations@guestlistgo.me" and q["bcc"] == TEAM
+    assert q["from"] == "confirmations@guestlistgo.me" and "bcc" not in q and "cc" not in q
     # One official ticket URL path contains "playmaker"; branding in the
     # rest of the email must not.
     scrubbed = q["text"] + q["html"]

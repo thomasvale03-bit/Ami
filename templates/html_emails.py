@@ -679,6 +679,46 @@ def render_promoter_welcome():
 PLAYMAKER_LOGO_PATH = "/brand/playmaker-lettering.png"
 PLAYMAKER_LOGO_URL = "https://amy-production-1616.up.railway.app" + PLAYMAKER_LOGO_PATH
 
+# GuestlistGo (guestlistgo.me), matched to the @guestlistgo Instagram lockup:
+# solid #000000, white sans, electric purple #6B2EFF only as the accent.
+GUESTLISTGO_LOGO_URL = "https://guestlistgo.me/assets/gg-logo-512.png"
+GUESTLISTGO_TAGLINE = "Your night. Your list."
+GUESTLISTGO_PURPLE = "#6B2EFF"
+GUESTLISTGO_TEXT = "#FFFFFF"
+GUESTLISTGO_CARD = "#000000"
+GUESTLISTGO_INSTAGRAM = "https://instagram.com/guestlistgo"
+
+GUESTLISTGO_WORDMARK_HTML = (
+    '<span style="color:#FFFFFF;font-weight:800;">GUESTLIST</span>'
+    '<span style="color:#6B2EFF;font-weight:800;">GO</span>'
+    '<span style="color:#FFFFFF;font-weight:800;">.ME</span>'
+)
+
+GUESTLISTGO_LOGO_HTML = (
+    '    <tr><td align="center" bgcolor="#000000" class="px bg-card" '
+    'style="padding:32px 40px 8px 40px;background-color:#000000;'
+    'background-image:linear-gradient(#000000,#000000);">\n'
+    '      <a href="https://guestlistgo.me" target="_blank" style="text-decoration:none;">\n'
+    '        <img class="logo" src="' + GUESTLISTGO_LOGO_URL + '" width="200" height="200" '
+    'alt="GuestlistGo" style="display:block;width:200px;max-width:52%;height:auto;border:0;">\n'
+    '      </a>\n'
+    '      <p style="margin:18px 0 0 0;font-family:\'Inter\',Helvetica,Arial,sans-serif;'
+    'font-size:26px;line-height:30px;letter-spacing:0.5px;">' + GUESTLISTGO_WORDMARK_HTML + '</p>\n'
+    '      <p style="margin:10px 0 0 0;font-family:\'Inter\',Helvetica,Arial,sans-serif;'
+    'font-size:15px;line-height:22px;letter-spacing:0.2px;color:#FFFFFF;font-weight:600;">'
+    + GUESTLISTGO_TAGLINE + '</p>\n'
+    '    </td></tr>'
+)
+
+GUESTLISTGO_FOOTER_HTML = (
+    'Questions? Email <a href="mailto:info@guestlistgo.me" style="color:#FFFFFF;'
+    'text-decoration:none;">info@guestlistgo.me</a><br>\n'
+    '      <a href="https://guestlistgo.me" target="_blank" style="color:#FFFFFF;'
+    'text-decoration:none;">guestlistgo.me</a><br>\n'
+    '      <a href="' + GUESTLISTGO_INSTAGRAM + '" target="_blank" style="color:#FFFFFF;'
+    'text-decoration:none;">@guestlistgo</a>'
+)
+
 HOLD_BRANDS = {
     "playmaker": {
         "name": "Playmaker Entertainment",
@@ -697,17 +737,194 @@ HOLD_BRANDS = {
     },
     "guestlistgo": {
         "name": "GuestlistGo",
-        "logo": ('    <tr><td align="center" bgcolor="#000000" class="px bg-card" '
-                 'style="padding:34px 40px 10px 40px;background-color:#000000;'
-                 'background-image:linear-gradient(#000000,#000000);">\n'
-                 '      <a href="https://guestlistgo.me" target="_blank" style="text-decoration:none;'
-                 'font-family:Georgia,serif;font-size:28px;font-weight:bold;letter-spacing:2px;color:#D4AF37;">'
-                 'GuestlistGo</a>\n    </td></tr>'),
-        "footer": ('Questions? Just reply to this email.<br>\n'
-                   '      <a href="https://guestlistgo.me" target="_blank" style="color:#C9A84C;'
-                   'text-decoration:none;">guestlistgo.me</a>'),
+        "logo": GUESTLISTGO_LOGO_HTML,
+        "footer": GUESTLISTGO_FOOTER_HTML,
     },
 }
+
+
+_URL_TOKEN = "\u27e6GGURL{n}\u27e7"
+_URL_FIND = re.compile(r"https?://[^\s\"'<>]+", re.I)
+
+
+def _shield_urls(html):
+    """Keep ticket and signup URLs intact while brand words in the copy change."""
+    found = []
+
+    def grab(match):
+        found.append(match.group(0))
+        return _URL_TOKEN.format(n=len(found) - 1)
+
+    return _URL_FIND.sub(grab, html or ""), found
+
+
+def _restore_urls(html, found):
+    for i, url in enumerate(found):
+        html = html.replace(_URL_TOKEN.format(n=i), url)
+    return html
+
+
+def _guestlistgo_phrases(text):
+    """Swap Playmaker / Thomas Vale guest-facing words. URLs must already be shielded."""
+    reps = (
+        ("TOM\u2019s V (PME) GUESTLIST", "GUESTLISTGO GUEST LIST"),
+        ("TOM's V (PME) GUESTLIST", "GUESTLISTGO GUEST LIST"),
+        ("*U R on TOM Vale (PME) guestlist", "*U R on the GuestlistGo guest list"),
+        ("THOMAS VALE&#x27;S GUEST LIST", "the GuestlistGo guest list"),
+        ("THOMAS VALE&#39;S GUEST LIST", "the GuestlistGo guest list"),
+        ("THOMAS VALE&rsquo;S GUEST LIST", "the GuestlistGo guest list"),
+        ("THOMAS VALE\u2019S GUEST LIST", "the GuestlistGo guest list"),
+        ("THOMAS VALE'S GUEST LIST", "the GuestlistGo guest list"),
+        ("THOMAS VALE&#x27;S", "GUESTLISTGO"),
+        ("THOMAS VALE&#39;S", "GUESTLISTGO"),
+        ("THOMAS VALE&rsquo;S", "GUESTLISTGO"),
+        ("THOMAS VALE\u2019S", "GUESTLISTGO"),
+        ("THOMAS VALE'S", "GUESTLISTGO"),
+        ("Thomas Vale's GUESTLIST", "GuestlistGo guest list"),
+        ("Thomas Vale's", "GuestlistGo"),
+        ("Thomas Vale", "GuestlistGo"),
+        ("TOM Vale", "GuestlistGo"),
+        ("(Footfall promoter)", ""),
+        ("virtual promoter", ""),
+        ("See you in Vegas", ""),
+        ("Enjoy Las Vegas!", GUESTLISTGO_TAGLINE),
+        ("info@playmakerentertainment.com", "info@guestlistgo.me"),
+        ("PlaymakerEntertainment.com", "guestlistgo.me"),
+        ("playmakerentertainment.com", "guestlistgo.me"),
+        ("PLAYMAKER ENTERTAINMENT&#8217;S", "GUESTLISTGO"),
+        ("PLAYMAKER ENTERTAINMENT&rsquo;S", "GUESTLISTGO"),
+        ("PLAYMAKER ENTERTAINMENT'S", "GUESTLISTGO"),
+        ("PLAYMAKER ENTERTAINMENT\u2019S", "GUESTLISTGO"),
+        ("PLAYMAKER ENTERTAINMENT", "GUESTLISTGO"),
+        ("Playmaker Entertainment&#8217;s", "GuestlistGo"),
+        ("Playmaker Entertainment&rsquo;s", "GuestlistGo"),
+        ("Playmaker Entertainment's", "GuestlistGo"),
+        ("Playmaker Entertainment\u2019s", "GuestlistGo"),
+        ("Playmaker Entertainment", "GuestlistGo"),
+        ("@playmaker.entertainment", ""),
+        ("Playmaker", "GuestlistGo"),
+    )
+    for old, new in reps:
+        text = text.replace(old, new)
+    return text
+
+
+def _drop_playmaker_social(html):
+    html = re.sub(r"<p[^>]*>\(Footfall promoter\)</p>\s*", "", html, flags=re.I)
+    html = re.sub(
+        r"<p[^>]*>.*?(?:@playmaker\.entertainment|Tag (?:us|US|me) on IG|instagram\.com/playmaker).*?</p>\s*",
+        "", html, flags=re.I | re.S)
+    return html
+
+
+def apply_guestlistgo_chrome(page, venue_name=None):
+    """Recolor a Playmaker guest HTML email as the GuestlistGo Instagram lockup.
+
+    Solid #000000, white sans-serif, #6B2EFF on the arrow wordmark, buttons,
+    and rules. Playmaker, Thomas Vale, and promoter wording in the copy is
+    removed. URLs (ticket links included) are left as they were.
+    """
+    if not page:
+        return page
+    preheader = (f"You're on the GuestlistGo guest list for {venue_name}."
+                 if venue_name else
+                 "You're on the GuestlistGo guest list. " + GUESTLISTGO_TAGLINE)
+    page = page.replace(
+        "You're on the Playmaker guest list. Here's how to get your passes for the night.",
+        preheader)
+    page = page.replace("You're on the list | Playmaker Entertainment",
+                        "You're on the list | GuestlistGo")
+    page = page.replace(">Playmaker Entertainment</p>",
+                        ">" + GUESTLISTGO_WORDMARK_HTML + "</p>")
+    if "<!-- Optional VIP upsell" in page and "<!-- Sign-off -->" in page:
+        a = page.index("<!-- Optional VIP upsell")
+        z = page.index("<!-- Sign-off -->")
+        page = page[:a] + page[z:]
+    share = "<!-- Share your night -->"
+    if share in page:
+        a = page.index(share)
+        z = page.find("<!--", a + len(share))
+        if z != -1:
+            page = page[:a] + page[z:]
+    if "<!-- Logo -->" in page and "<!-- Hero -->" in page:
+        a = page.index("<!-- Logo -->")
+        z = page.index("<!-- Hero -->")
+        page = page[:a] + "<!-- Logo -->\n" + GUESTLISTGO_LOGO_HTML + "\n\n" + page[z:]
+    if "<!-- Footer -->" in page and "<span" in page:
+        a = page.index("<!-- Footer -->")
+        fa = page.index(">", page.index("<td", a)) + 1
+        fz = page.index("<span", fa)
+        page = page[:fa] + "\n      " + GUESTLISTGO_FOOTER_HTML + "<br>\n      " + page[fz:]
+    page = _drop_playmaker_social(page)
+    page, urls = _shield_urls(page)
+    page = _guestlistgo_phrases(page)
+    page = _restore_urls(page, urls)
+    page = page.replace("font-family:'Playfair Display',Georgia,'Times New Roman',serif",
+                        "font-family:'Inter',Helvetica,Arial,sans-serif")
+    page = page.replace("font-family:'Playfair Display',Georgia,serif",
+                        "font-family:'Inter',Helvetica,Arial,sans-serif")
+    page = page.replace(
+        "border:2px solid #D4AF37;border-radius:30px;font-family:'Inter',Helvetica,Arial,sans-serif;"
+        "font-size:15px;font-weight:700;letter-spacing:1px;color:#D4AF37;",
+        "border:0;border-radius:8px;background-color:#6B2EFF;font-family:'Inter',Helvetica,Arial,sans-serif;"
+        "font-size:15px;font-weight:700;letter-spacing:0.2px;color:#FFFFFF;")
+    # The Instagram post is one black field: no gold bar, no framed card.
+    page = page.replace(
+        'bgcolor="#D4AF37" style="height:4px;line-height:4px;font-size:0;background-color:#D4AF37;'
+        'background-image:linear-gradient(90deg,#AA6C08,#F7DD72,#D4AF37,#AA6C08);',
+        'bgcolor="#000000" style="height:4px;line-height:4px;font-size:0;background-color:#000000;'
+        'background-image:linear-gradient(#000000,#000000);')
+    page = page.replace("border:1px solid #2b2414", "border:1px solid #000000")
+    for old, new in (
+        ("background:#D4AF37;color:#111111", "background:#6B2EFF;color:#FFFFFF"),
+        ("#D4AF37", GUESTLISTGO_PURPLE),
+        ("#C9A84C", GUESTLISTGO_PURPLE),
+        ("#F7DD72", GUESTLISTGO_PURPLE),
+        ("#AA6C08", GUESTLISTGO_PURPLE),
+        ("#2b2414", GUESTLISTGO_PURPLE),
+        ("#3a3018", GUESTLISTGO_PURPLE),
+        ("#241f12", GUESTLISTGO_PURPLE),
+        ("#3a2a08", GUESTLISTGO_TEXT),
+        ("#0d0d0d", GUESTLISTGO_TEXT),
+        ("#1a1508", GUESTLISTGO_CARD),
+        ("#17130a", GUESTLISTGO_CARD),
+        ("#1f1909", GUESTLISTGO_CARD),
+        ("background-color:#141414", "background-color:#000000"),
+        ("background-color:#111111", "background-color:#000000"),
+        ('bgcolor="#111111"', 'bgcolor="#000000"'),
+        ('bgcolor="#141414"', 'bgcolor="#000000"'),
+        ("linear-gradient(#111111,#111111)", "linear-gradient(#000000,#000000)"),
+        ("linear-gradient(#141414,#141414)", "linear-gradient(#000000,#000000)"),
+        ("#F5F5F5", GUESTLISTGO_TEXT),
+        ("#E6E6E6", GUESTLISTGO_TEXT),
+        ("#D6D6D6", GUESTLISTGO_TEXT),
+        ("#BDBDBD", GUESTLISTGO_TEXT),
+        ("#8a8a8a", GUESTLISTGO_TEXT),
+        ("#A8A8A8", GUESTLISTGO_TEXT),
+        ("#CFCFCF", GUESTLISTGO_TEXT),
+        ("#5f5f5f", GUESTLISTGO_TEXT),
+        ("border-radius:30px", "border-radius:8px"),
+        ("border-radius:4px", "border-radius:8px"),
+    ):
+        page = page.replace(old, new)
+    return page
+
+
+def wrap_guestlistgo_text(title, text):
+    """Branded HTML shell for a GuestlistGo plain-text confirmation."""
+    blocks = []
+    for block in (text or "").split("\n\n"):
+        block = block.strip()
+        if not block:
+            continue
+        inner = "<br>".join(_h.escape(line) for line in block.split("\n"))
+        blocks.append(_hold_para(inner))
+    page = _read("hold_status.html")
+    page = _fill(page, TITLE=_h.escape(title or "You're on the list"),
+                 PREHEADER=_h.escape(GUESTLISTGO_TAGLINE), LOGO=GUESTLISTGO_LOGO_HTML,
+                 EYEBROW="Guest list confirmed", HEADLINE="You're on the list",
+                 BODY="\n".join(blocks), SIGNOFF="GuestlistGo", FOOTER=GUESTLISTGO_FOOTER_HTML)
+    return apply_guestlistgo_chrome(page)
 
 
 def _hold_para(text):
@@ -774,7 +991,10 @@ def render_hold_status(first_name, rows, paragraphs, brand="playmaker", ticket_u
                                          f'{_h.escape(label or "tickets")}</a>')
         body.append(_hold_para(html))
     page = _read("hold_status.html")
-    return _fill(page, TITLE=_h.escape(headline or "Your guest list request is on hold"),
+    page = _fill(page, TITLE=_h.escape(headline or "Your guest list request is on hold"),
                  PREHEADER=_h.escape(paragraphs[0]), LOGO=b["logo"], EYEBROW="Request received",
                  HEADLINE=_h.escape(headline or "On hold for now"), BODY="\n".join(body),
                  SIGNOFF=_h.escape(b["name"]), FOOTER=b["footer"])
+    if brand == "guestlistgo":
+        page = apply_guestlistgo_chrome(page)
+    return page

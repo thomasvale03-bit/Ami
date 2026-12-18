@@ -1943,9 +1943,9 @@ class Worker:
                 return (("guest", worker_emails.door_guest_email(door, request, rows, raw=raw, pending=pending)),
                         ("team", worker_emails.door_team_email(door, ref, raw, request, rows)))
             if drais:
-                return (("guest", worker_emails.drais_guest_email(request, rows)),
+                return (("guest", worker_emails.drais_guest_email(request, rows, raw=raw)),
                         ("team", worker_emails.drais_team_email(ref, raw, request, rows)))
-            return (("guest", worker_emails.guest_email(request, rows, update=update, pending=pending)),
+            return (("guest", worker_emails.guest_email(request, rows, update=update, pending=pending, raw=raw)),
                     ("team", worker_emails.team_email(ref, raw, request, rows, update=update, pending=pending)))
 
         order_ids = sorted({str(i) for r in rows for i in (r.get("order_ids") or [r.get("order_id")]) if i})
