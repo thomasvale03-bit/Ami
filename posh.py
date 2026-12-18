@@ -127,6 +127,79 @@ def gender_from_ticket(ticket):
     return None
 
 
+def _brand_token(value):
+    """'guestlistgo' or 'playmaker' when value names one of those brands."""
+    token = _clean(value).lower().replace(" ", "").replace("-", "")
+    if token in ("guestlistgo",):
+        return "guestlistgo"
+    if token in ("playmaker", "playmakerentertainment"):
+        return "playmaker"
+    return ""
+
+
+def intake_brand(body_text):
+    """Brand stamped on a Posh intake body (BRAND: line, else SOURCE: guestlistgo|playmaker).
+
+    ``SOURCE: POSH`` and ``SOURCE: POSH WEBHOOK`` are the Posh markers, not a brand.
+    """
+    body_text = (body_text or "").replace("\r\n", "\n").replace("\r", "\n")
+    brand = source_brand = ""
+    for label, value in LINE_RE.findall(body_text):
+        key = label.lower().strip()
+        token = _brand_token(value)
+        if not token:
+            continue
+        if key == "brand" and not brand:
+            brand = token
+        elif key == "source" and not source_brand:
+            source_brand = token
+    return brand or source_brand
+
+
+def apply_intake_brand(fields, body_text=""):
+    """Set source, brand, and hold_brand from the intake body's brand stamp.
+
+    GuestlistGo Posh orders are source/brand/hold_brand ``guestlistgo`` so the
+    GuestlistGo worker claims them and the confirmation is GuestlistGo.
+    Playmaker stays a Posh order (source ``Posh``) so the existing pause,
+    dedupe, and consent gates keep applying. A body with no brand stamp
+    (Zapier ``SOURCE: POSH``) is unchanged.
+    """
+    if not isinstance(fields, dict):
+        return fields
+    brand = intake_brand(body_text)
+    if not brand:
+        existing = _brand_token(fields.get("brand") or fields.get("hold_brand") or "")
+        brand = existing
+    if brand == "guestlistgo":
+        fields["source"] = "guestlistgo"
+        fields["brand"] = "guestlistgo"
+        fields["hold_brand"] = "guestlistgo"
+    elif brand == "playmaker":
+        fields["source"] = "Posh"
+        fields["brand"] = "playmaker"
+        fields["hold_brand"] = "playmaker"
+    return fields
+
+
+def is_posh_order(raw):
+    """A Posh checkout, including a GuestlistGo-branded webhook order.
+
+    Website and direct GuestlistGo requests have no nested Posh order, so
+    they stay off the Posh dedupe, consent, and pause paths.
+    """
+    if not isinstance(raw, dict):
+        return False
+    if str(raw.get("source") or "").strip().lower() == "posh":
+        return True
+    nested = raw.get("posh")
+    if not isinstance(nested, dict):
+        return False
+    if str(nested.get("order_number") or "").strip():
+        return True
+    return str(nested.get("via") or "").strip().lower() == "webhook"
+
+
 def parse_signup(message_id, body_text):
     body_text = (body_text or "").replace("\r\n", "\n").replace("\r", "\n")
     posh = {}
@@ -172,4 +245,4 @@ def parse_signup(message_id, body_text):
     missing = [f for f in ("email", "start_date") if not fields.get(f)]
     if missing:
         fields["_missing_required"] = missing
-    return fields
+    return apply_intake_brand(fields, body_text)
