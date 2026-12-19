@@ -6,7 +6,8 @@
 #            window (Thu-Sun 1 AM Pacific-10 AM Phoenix). The worker itself polls the
 #            queue every ~75 s and starts a pickup as soon as a job is due (instant
 #            pickup), so a kick only skips the wait. A pickup with nothing due is a
-#            cheap no-op.
+#            cheap no-op. AMY_WORKER_DISABLE_QUIET_WINDOW=true bypasses the quiet
+#            window (GuestlistGo launcher sets this so that worker books 24/7).
 #   run-now = owner-requested pickup outside the schedule: works the whole queue
 #            (batches of 25, one guest at a time). Only when Thomas asks.
 #
@@ -156,7 +157,10 @@ start() {
     # writes no progress for AMY_WORKER_STALL_SECONDS (default 30 min). If the
     # watchdog itself exits, bash restarts it at most once a minute.
     # --worker-dir is on the command line so stop can match this worker only.
-    nohup bash -c 'while true; do python3 stall_watchdog.py --supervise --worker-dir "$AMY_WORKER_DIR"; echo "worker exited $? at $(date)"; sleep 60; done' \
+    # $0 carries this worker's data dir so stop can match the restart loop
+    # without touching the other brand. $1 is the --worker-dir argument.
+    nohup bash -c 'while true; do python3 stall_watchdog.py --supervise --worker-dir "$1"; echo "worker exited $? at $(date)"; sleep 60; done' \
+      "amy-worker-loop:${DATA}" "$DATA" \
       >> "$LOG" 2>&1 &
     echo $! > "$PIDFILE"
   )
@@ -165,7 +169,13 @@ start() {
 
 stop() {
   local pidfile pid
-  for pidfile in "$RUN/booking.pid" "$RUN/watchdog.pid" "$PIDFILE" "$RUN/chrome.pid" "$RUN/dbus.pid"; do
+  # Kill the restart wrapper first so it cannot respawn the watchdog after
+  # stop (or leave a duplicate loop behind on the next start).
+  if [[ -f "$PIDFILE" ]]; then
+    pid="$(cat "$PIDFILE" 2>/dev/null || true)"
+    kill_tree "$pid"
+  fi
+  for pidfile in "$RUN/booking.pid" "$RUN/watchdog.pid" "$RUN/chrome.pid" "$RUN/dbus.pid"; do
     [[ -f "$pidfile" ]] || continue
     pid="$(cat "$pidfile" 2>/dev/null || true)"
     kill_tree "$pid"
@@ -177,9 +187,12 @@ stop() {
   profile_re="$(re_escape "$PROFILE")"
   runtime_re="$(re_escape "$RUNTIME")"
   # Trailing boundary so /workspace/worker-profile does not match a longer path.
+  pkill_scoped "" "amy-worker-loop:${data_re}( |$)"
   pkill_scoped "" "stall_watchdog.py --supervise --worker-dir ${data_re}( |$)"
   pkill_scoped "" "booking_worker.py --loop --worker-dir ${data_re}( |$)"
   sleep 1
+  pkill_scoped "-9" "amy-worker-loop:${data_re}( |$)"
+  pkill_scoped "-9" "stall_watchdog.py --supervise --worker-dir ${data_re}( |$)"
   pkill_scoped "-9" "booking_worker.py --loop --worker-dir ${data_re}( |$)"
   pkill_scoped "" "user-data-dir=${profile_re}( |$)"
   pkill_scoped "" "dbus-daemon --session --nofork --address=unix:path=${runtime_re}/bus( |$)"

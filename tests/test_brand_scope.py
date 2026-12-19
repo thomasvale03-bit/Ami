@@ -317,6 +317,19 @@ def test_guestlistgo_monitor_does_not_alert_posh_silence(tmp_path):
     assert 'posh_webhook_silent' not in [i['problem'] for i in m.audit(jobs=[old], now=fri)['items']]
 
 
+def test_playmaker_excluding_guestlistgo_skips_posh_freshness_alert(tmp_path):
+    """Posh orders default to guestlistgo, so a Playmaker worker that excludes
+    guestlistgo would otherwise false-alarm 'no Posh sign-up'."""
+    fri = ts(2026, 12, 4, 22, 0)
+    old = job('p', 'done', created=fri - 4 * 3600)
+    old['raw']['posh'] = {'order_number': '1'}
+    old['raw']['source'] = 'guestlistgo'
+    m, _ = mon(tmp_path, FakeApi([]), exclude_brands=['guestlistgo'])
+    assert 'posh_webhook_silent' not in [i['problem'] for i in m.audit(jobs=[old], now=fri)['items']]
+    unscoped, _ = mon(tmp_path / 'all', FakeApi([]))
+    assert 'posh_webhook_silent' in [i['problem'] for i in unscoped.audit(jobs=[old], now=fri)['items']]
+
+
 def test_alert_file_is_this_workers_not_a_leaked_amyi_webhook(tmp_path, monkeypatch):
     monkeypatch.setenv('AMYI_WEBHOOK_URL', 'https://amyi.example/hook')
     monkeypatch.setenv('AMYI_WEBHOOK_AUTH', 'Bearer amyi')
@@ -384,7 +397,9 @@ def test_launcher_stop_patterns_are_scoped_to_one_worker():
     assert '/tmp/glg-worker-runtime' in glg
     assert '/home/box/.config/guestlistgo-worker.env' in glg
     assert 'AMY_WORKER_BRAND' in glg
+    assert 'AMY_WORKER_DISABLE_QUIET_WINDOW' in glg
     assert '.tao_browser.lock' in glg
+    assert 'amy-worker-loop:' in text
 
 
 def test_stop_does_not_kill_the_other_workers_processes(tmp_path):
@@ -416,6 +431,40 @@ def test_stop_does_not_kill_the_other_workers_processes(tmp_path):
         assert unrelated.poll() is None
     finally:
         for proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+
+
+def test_stop_kills_restart_wrapper_loop(tmp_path):
+    """stop must terminate the bash restart loop so a later start cannot leave
+    duplicate supervisors. The other brand's loop stays up."""
+    home_a = tmp_path / 'amy-worker'
+    home_b = tmp_path / 'glg-worker'
+    (home_a / 'data').mkdir(parents=True)
+    (home_b / 'data').mkdir(parents=True)
+    data_a = str(home_a / 'data')
+    data_b = str(home_b / 'data')
+    loop_a = subprocess.Popen(
+        ['bash', '-c', 'while true; do sleep 30; done', f'amy-worker-loop:{data_a}', data_a])
+    loop_b = subprocess.Popen(
+        ['bash', '-c', 'while true; do sleep 30; done', f'amy-worker-loop:{data_b}', data_b])
+    try:
+        (home_a / 'worker.pid').write_text(str(loop_a.pid))
+        env = _launcher_env(tmp_path, home_a)
+        subprocess.run(
+            ['bash', str(REPO / 'tools' / 'run_worker_box.sh'), 'stop'],
+            env=env, cwd=REPO, check=True, text=True, capture_output=True)
+        loop_a.wait(timeout=5)
+        assert loop_b.poll() is None
+        env_b = _launcher_env(tmp_path, home_b, AMY_WORKER_EXCLUDE_BRANDS='')
+        (home_b / 'worker.pid').write_text(str(loop_b.pid))
+        subprocess.run(
+            ['bash', str(REPO / 'tools' / 'run_glg_worker_box.sh'), 'stop'],
+            env=env_b, cwd=REPO, check=True, text=True, capture_output=True)
+        loop_b.wait(timeout=5)
+    finally:
+        for proc in (loop_a, loop_b):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=5)

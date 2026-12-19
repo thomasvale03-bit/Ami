@@ -246,19 +246,33 @@ def source_policy(ref, raw, today):
     return ''
 
 
+def _wake_guestlistgo(ref, raw, row, created):
+    """Best-effort GuestlistGo worker wake. Never raises into enqueue."""
+    try:
+        if not created or not row:
+            return
+        import guestlistgo_wake
+        guestlistgo_wake.notify_queued(ref, raw, state=row.get('state') or '')
+    except Exception:  # noqa: BLE001 - intake must succeed even if the wake ping fails
+        pass
+
+
 def enqueue(ref, raw):
     if not isinstance(raw, dict) or not ref:
         raise ValueError('ref and raw payload required')
     now = time.time()
     reason = source_policy(ref, raw, booking_today(now))
     import job_tracker
+    existed = store().get(ref) is not None
     legacy = job_tracker.snapshot_strict().get(ref)
     if legacy and not legacy.get('queue_owned'):
         completed = legacy.get('done_at') or legacy.get('status') == 'done'
         reason = ('Legacy job completed; do not rebook' if completed
                   else 'Existing legacy job requires explicit review; no automatic migration')
         # Preserve the existing ledger row verbatim and expose its review path.
-        return store().enqueue(ref, raw, now, reason)
+        row = store().enqueue(ref, raw, now, reason)
+        _wake_guestlistgo(ref, raw, row, created=not existed)
+        return row
     # A purchased Posh ticket on a tickets-only night is closed here, not
     # queued and not manual: the booking worker never sees it, so it cannot
     # send the "buy tickets" email or land in the exemptions summary.
@@ -278,6 +292,7 @@ def enqueue(ref, raw):
                            venue=raw.get('venues', []), dates=[raw.get('start_date', '')],
                            queue_owned=True, status=status)
         job_tracker.update(ref, queue_owned=True, status=status)
+    _wake_guestlistgo(ref, raw, row, created=not existed)
     return row
 
 

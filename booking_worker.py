@@ -339,9 +339,21 @@ def quiet_bounds(ts):
     return start.timestamp(), end.timestamp()
 
 
+def quiet_window_disabled():
+    """AMY_WORKER_DISABLE_QUIET_WINDOW=true/1: poll and kick 24/7.
+
+    Default false so AMYI's Playmaker worker keeps the Thu-Sun quiet window.
+    """
+    return os.environ.get("AMY_WORKER_DISABLE_QUIET_WINDOW", "").strip().lower() in (
+        "1", "true", "yes")
+
+
 def pickup_allowed(ts):
     """True when a pickup may start at ts. Quiet on Thu-Sun from 1:00 AM
-    Pacific until 10:00 AM Phoenix (2-10 AM Phoenix in PST, 1-10 AM in PDT)."""
+    Pacific until 10:00 AM Phoenix (2-10 AM Phoenix in PST, 1-10 AM in PDT).
+    AMY_WORKER_DISABLE_QUIET_WINDOW bypasses the window."""
+    if quiet_window_disabled():
+        return True
     local = datetime.fromtimestamp(ts, PHOENIX)
     if local.weekday() not in QUIET_DAYS:
         return True
