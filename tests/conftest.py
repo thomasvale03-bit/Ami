@@ -25,6 +25,17 @@ def _no_flag_alert_threads(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_live_wake_webhooks(monkeypatch):
+    """Tests never ping Playmaker or GuestlistGo wake webhooks unless a test
+    sets a fake URL and mocks the HTTP client."""
+    monkeypatch.delenv("AMYI_WEBHOOK_URL", raising=False)
+    monkeypatch.delenv("AMYI_WEBHOOK_AUTH", raising=False)
+    monkeypatch.delenv("GUESTLISTGO_WAKE_WEBHOOK_URL", raising=False)
+    monkeypatch.delenv("GUESTLISTGO_WAKE_WEBHOOK_AUTH", raising=False)
+    monkeypatch.delenv("AMY_WORKER_DISABLE_QUIET_WINDOW", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_night_rules(tmp_path, monkeypatch):
     """Never read Tom's real weekly night-rules files in tests."""
     monkeypatch.setenv("LIV_NIGHT_RULES", str(tmp_path / "no-liv-rules.json"))

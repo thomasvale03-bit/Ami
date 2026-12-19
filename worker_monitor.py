@@ -301,11 +301,18 @@ class Monitor:
         return in_scope((job or {}).get("raw") or {}, self.brand, self.exclude_brands)
 
     def _watches_posh(self):
-        """Posh sign-ups are Playmaker-branded. A GuestlistGo-only worker must
-        not alert that Posh went silent."""
+        """Whether this worker should alert that Posh sign-ups went silent.
+
+        After Posh webhooks defaulted to GuestlistGo, a Playmaker worker with
+        AMY_WORKER_EXCLUDE_BRANDS=guestlistgo never sees those jobs. Alerting
+        "no Posh sign-up" on that worker would be a false alarm. A
+        GuestlistGo-only worker still skips the Playmaker-oriented watch.
+        """
         if self.brand == "guestlistgo":
             return False
         if "playmaker" in self.exclude_brands:
+            return False
+        if "guestlistgo" in self.exclude_brands:
             return False
         return True
 

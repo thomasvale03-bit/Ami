@@ -23,6 +23,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 export AMY_WORKER_HOME="${AMY_WORKER_HOME:-/workspace/guestlistgo-worker}"
 export AMY_WORKER_DIR="${AMY_WORKER_DIR:-$AMY_WORKER_HOME/data}"
 export AMY_WORKER_BRAND="${AMY_WORKER_BRAND:-guestlistgo}"
+# GuestlistGo books 24/7. Playmaker keeps the Thu-Sun quiet window (default off).
+export AMY_WORKER_DISABLE_QUIET_WINDOW="${AMY_WORKER_DISABLE_QUIET_WINDOW:-true}"
 export AMY_BROWSER_CDP_PORT="${AMY_BROWSER_CDP_PORT:-9345}"
 export AMY_BROWSER_PROFILE="${AMY_BROWSER_PROFILE:-/workspace/guestlistgo-worker-profile}"
 export AMY_BROWSER_RUNTIME_DIR="${AMY_BROWSER_RUNTIME_DIR:-/tmp/glg-worker-runtime}"

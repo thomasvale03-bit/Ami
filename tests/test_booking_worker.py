@@ -454,6 +454,38 @@ def test_next_pickup_label():
     assert bw.next_pickup_label(_ts(2026, 7, 10, 1, 30)) == 'Fri Jul 10 10:00 AM MST'  # summer quiet
 
 
+@pytest.mark.parametrize('flag', ['true', '1', 'TRUE', 'yes'])
+def test_disable_quiet_window_allows_pickup_thu_sun(flag, monkeypatch):
+    monkeypatch.setenv('AMY_WORKER_DISABLE_QUIET_WINDOW', flag)
+    assert bw.quiet_window_disabled()
+    assert bw.pickup_allowed(_ts(2026, 11, 13, 3, 0))  # Fri 3 AM Phoenix, normally quiet
+    assert bw.pickup_allowed(_ts(2026, 7, 10, 1, 30))
+    assert bw.next_pickup_label(_ts(2026, 11, 13, 3, 30)) == 'now'
+
+
+@pytest.mark.parametrize('flag', [None, '', 'false', '0', 'no'])
+def test_quiet_window_default_and_false_preserve_thu_sun(flag, monkeypatch):
+    if flag is None:
+        monkeypatch.delenv('AMY_WORKER_DISABLE_QUIET_WINDOW', raising=False)
+    else:
+        monkeypatch.setenv('AMY_WORKER_DISABLE_QUIET_WINDOW', flag)
+    assert not bw.quiet_window_disabled()
+    assert not bw.pickup_allowed(_ts(2026, 11, 13, 3, 0))
+    assert bw.pickup_allowed(_ts(2026, 11, 13, 10, 0))
+    assert bw.next_pickup_label(_ts(2026, 11, 13, 3, 30)) == 'Fri Nov 13 10:00 AM MST'
+
+
+def test_disable_quiet_window_kick_runs_in_quiet_hours(tmp_path, monkeypatch):
+    w = CountingWorker()
+    state = bw.SlotState(tmp_path)
+    quiet = _ts(2026, 11, 13, 3, 0)
+    monkeypatch.delenv('AMY_WORKER_DISABLE_QUIET_WINDOW', raising=False)
+    assert bw.pickup_step(w, state, quiet, kicked=True) == (None, None)
+    monkeypatch.setenv('AMY_WORKER_DISABLE_QUIET_WINDOW', 'true')
+    slot, result = bw.pickup_step(w, state, quiet, kicked=True)
+    assert slot is not None and w.runs == 1
+
+
 def test_run_pickup_clears_queue_one_job_at_a_time(tmp_path):
     s, api, worker = make(tmp_path)
     for i, d in enumerate(['2026-11-20', '2026-11-12', '2026-11-15']):

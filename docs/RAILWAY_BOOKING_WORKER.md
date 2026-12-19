@@ -12,7 +12,10 @@ service's authenticated HTTPS API (`/queue/*`, `/send-branded`).
   10:00 AM Phoenix). 1:00 AM America/Los_Angeles is converted via zoneinfo, so the
   window opens at 2:00 AM Phoenix in winter (PST) and 1:00 AM Phoenix in summer
   (PDT). Mon-Wed has no quiet window. This replaces the Nov 9 slot schedule and
-  the 15-minute sweep.
+  the 15-minute sweep. `AMY_WORKER_DISABLE_QUIET_WINDOW=true` (or `1`) bypasses
+  the quiet window for polling and `kick`. Default false, so AMYI's Playmaker
+  worker is unchanged. `tools/run_glg_worker_box.sh` sets it true so GuestlistGo
+  books 24/7.
 * An empty poll launches no browser and logs nothing; idle shows only in the 10-min
   heartbeat. A pickup that handled 0 of the due jobs backs the poll off for 10 min.
   A "retry" job (list not posted / closed) is due at the next top of the hour, as before.
@@ -136,6 +139,7 @@ lock, and nothing else.
 |---|---|---|
 | launcher | `tools/run_worker_box.sh` | `tools/run_glg_worker_box.sh` |
 | brand env | `AMY_WORKER_EXCLUDE_BRANDS=guestlistgo` | `AMY_WORKER_BRAND=guestlistgo` |
+| quiet window | kept (Thu-Sun 1 AM Pacific-10 AM Phoenix) | `AMY_WORKER_DISABLE_QUIET_WINDOW=true` (24/7) |
 | state | `/workspace/amy-worker` | `/workspace/guestlistgo-worker` |
 | Chrome profile | `/workspace/worker-profile` | `/workspace/guestlistgo-worker-profile` |
 | CDP | `9335` | `9345` |
@@ -143,9 +147,16 @@ lock, and nothing else.
 | settings | `/home/box/.config/amy-worker.env` | `/home/box/.config/guestlistgo-worker.env` |
 | alerts | `/workspace/amy-worker/alert.env` | `/workspace/guestlistgo-worker/alert.env` |
 
-`stop` kills only that launcher's pid files and the Chrome/dbus whose command
-line contains that worker's state dir, profile, or runtime. The shared lock
-stays `/workspace/.tao_browser.lock` (`AMY_WORKER_BOX_LOCK=true`).
+`stop` kills only that launcher's pid files, its restart-wrapper loop, and the
+Chrome/dbus whose command line contains that worker's state dir, profile, or
+runtime. The shared lock stays `/workspace/.tao_browser.lock`
+(`AMY_WORKER_BOX_LOCK=true`).
+
+When a GuestlistGo job is queued, Railway AMY POSTs
+`GUESTLISTGO_WAKE_WEBHOOK_URL` (auth `GUESTLISTGO_WAKE_WEBHOOK_AUTH`) so the
+GuestlistGo wake routine can `ensure` + `kick` immediately. Unset, slow, or
+failing wake URLs never block intake. Playmaker's `AMYI_WEBHOOK_URL` is
+unchanged.
 
 Deploy order on the box:
 
