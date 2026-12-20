@@ -161,6 +161,30 @@ def test_wake_does_not_fire_for_playmaker_posh_or_website(monkeypatch):
     assert calls == []
 
 
+def test_wake_fires_for_tao_posh_and_skips_drais_xs_liv(monkeypatch):
+    monkeypatch.setenv("GUESTLISTGO_WAKE_WEBHOOK_URL", WAKE_URL)
+    monkeypatch.setenv("GUESTLISTGO_WAKE_WEBHOOK_AUTH", WAKE_AUTH)
+    calls = _capture_posts(monkeypatch)
+    night = _future_night()
+    tao = _consent(signup_raw("Guestlist | TAO NC", night, order="910"))
+    beach = _consent(signup_raw("TAO Beach", night, order="911", email="beach@example.invalid"))
+    dayclub = _consent(signup_raw("Marquee Dayclub", night, order="912", email="day@example.invalid"))
+    omnia = _consent(signup_raw("OMNIA Nightclub", night, order="913", email="om@example.invalid"))
+    hak = _consent(signup_raw("Hakkasan Fridays", night, order="914", email="hak@example.invalid"))
+    drais = _consent(signup_raw("Drai's After Hours", night, order="915", email="drais@example.invalid"))
+    xs = _consent(signup_raw("XS Nightclub", night, order="916", email="xs@example.invalid"))
+    liv = _consent(signup_raw("Guestlist | LIV Night Club", night, order="917", email="liv@example.invalid"))
+    unknown = _consent(signup_raw("Unknown Club Night", night, order="918", email="unk@example.invalid"))
+    for ref, raw in (("tao", tao), ("beach", beach), ("day", dayclub), ("omnia", omnia), ("hak", hak)):
+        assert raw["brand"] == "guestlistgo", ref
+        assert q.enqueue("wake-" + ref, raw)["state"] == "queued"
+    for ref, raw in (("drais", drais), ("xs", xs), ("liv", liv), ("unk", unknown)):
+        assert raw["brand"] == "playmaker", ref
+        assert q.enqueue("wake-" + ref, raw)["state"] in ("queued", "manual")
+    assert [c["body"]["ref"] for c in calls] == ["wake-tao", "wake-beach", "wake-day", "wake-omnia", "wake-hak"]
+    assert all(c["body"]["brand"] == "guestlistgo" for c in calls)
+
+
 def test_wake_unset_url_is_noop_and_enqueue_succeeds(monkeypatch):
     calls = _capture_posts(monkeypatch)
     row = q.enqueue("posh-gg-unset", _posh_raw(order="903"))

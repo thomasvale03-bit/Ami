@@ -317,17 +317,32 @@ def test_guestlistgo_monitor_does_not_alert_posh_silence(tmp_path):
     assert 'posh_webhook_silent' not in [i['problem'] for i in m.audit(jobs=[old], now=fri)['items']]
 
 
-def test_playmaker_excluding_guestlistgo_skips_posh_freshness_alert(tmp_path):
-    """Posh orders default to guestlistgo, so a Playmaker worker that excludes
-    guestlistgo would otherwise false-alarm 'no Posh sign-up'."""
+def test_playmaker_excluding_guestlistgo_watches_posh_freshness(tmp_path):
+    """Playmaker still receives Drai's / XS / LIV Posh orders, so a Playmaker
+    worker that excludes guestlistgo watches the shared webhook again. A
+    recent GuestlistGo TAO order still proves the webhook is alive."""
     fri = ts(2026, 12, 4, 22, 0)
     old = job('p', 'done', created=fri - 4 * 3600)
     old['raw']['posh'] = {'order_number': '1'}
     old['raw']['source'] = 'guestlistgo'
     m, _ = mon(tmp_path, FakeApi([]), exclude_brands=['guestlistgo'])
-    assert 'posh_webhook_silent' not in [i['problem'] for i in m.audit(jobs=[old], now=fri)['items']]
+    assert 'posh_webhook_silent' in [i['problem'] for i in m.audit(jobs=[old], now=fri)['items']]
     unscoped, _ = mon(tmp_path / 'all', FakeApi([]))
     assert 'posh_webhook_silent' in [i['problem'] for i in unscoped.audit(jobs=[old], now=fri)['items']]
+
+    fresh_pm = job('liv', 'done', created=fri - 600)
+    fresh_pm['raw']['posh'] = {'order_number': '2'}
+    fresh_pm['raw']['source'] = 'Posh'
+    fresh_pm['raw']['brand'] = 'playmaker'
+    m_ok, _ = mon(tmp_path / 'pm', FakeApi([]), exclude_brands=['guestlistgo'])
+    assert 'posh_webhook_silent' not in [i['problem'] for i in m_ok.audit(jobs=[old, fresh_pm], now=fri)['items']]
+
+    fresh_gg = job('tao', 'done', created=fri - 600)
+    fresh_gg['raw']['posh'] = {'order_number': '3'}
+    fresh_gg['raw']['source'] = 'guestlistgo'
+    fresh_gg['raw']['brand'] = 'guestlistgo'
+    m_gg, _ = mon(tmp_path / 'gg', FakeApi([]), exclude_brands=['guestlistgo'])
+    assert 'posh_webhook_silent' not in [i['problem'] for i in m_gg.audit(jobs=[old, fresh_gg], now=fri)['items']]
 
 
 def test_alert_file_is_this_workers_not_a_leaked_amyi_webhook(tmp_path, monkeypatch):

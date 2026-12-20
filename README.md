@@ -213,6 +213,12 @@ loop then handles it like any request: same routing, assisted jobs, labels and
 Posh dedupe. Gmail is the durable record, so the same order number (or the same
 event_id + email) is never added twice, even after a redeploy.
 
+Unbranded `/webhooks/posh` stamps GuestlistGo only for TAO (Nightclub and
+Beach), Marquee (Nightclub and Dayclub), OMNIA Nightclub, and Hakkasan.
+Drai's, XS, LIV, and every other or unmatched venue stay Playmaker.
+`?brand=` or `/webhooks/posh/<brand>` still overrides. guestlistgo.me website
+submissions keep their own `source=guestlistgo` tag.
+
 **Picking the night** (`posh_webhook.posh_night`, Las Vegas time):
 1. If a custom question about date/night/day has a date answer, use it.
 2. If the event starts on or after the purchase time, use `event_start`.

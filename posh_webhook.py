@@ -3,10 +3,12 @@
 Posh (posh.vip) POSTs each new order to
     https://<railway-domain>/webhooks/posh?token=<POSH_WEBHOOK_TOKEN>
 
-The org webhook URL does not name a brand. /webhooks/posh defaults to
-GuestlistGo (POSH_DEFAULT_BRAND, default guestlistgo). ?brand=playmaker
-or /webhooks/posh/playmaker keeps a Playmaker order. The brand is stamped
-on the intake message (BRAND: / SOURCE:) so parse_signup tags the job.
+The org webhook URL does not name a brand. /webhooks/posh picks the brand
+from the Posh event venue: GuestlistGo only for TAO, Marquee, OMNIA
+Nightclub, and Hakkasan; Playmaker for Drai's, XS, LIV, and every other
+or unmatched venue. ?brand=playmaker or /webhooks/posh/playmaker keeps
+an explicit override. The brand is stamped on the intake message
+(BRAND: / SOURCE:) so parse_signup tags the job.
 
 Design (robust on Railway's throwaway disk):
   * The handler checks the token, ignores cancelled / refunded / disputed /
@@ -56,6 +58,19 @@ MAX_BODY = 256 * 1024
 # Brands a Posh webhook may book. Anything else is rejected, not guessed.
 POSH_BRANDS = ("guestlistgo", "playmaker")
 DEFAULT_BRAND_ENV = "POSH_DEFAULT_BRAND"
+# Unbranded /webhooks/posh: decide from the event venue after the body is read.
+POSH_BRAND_AUTO = "auto"
+# GuestlistGo on Posh is only these TAO Group clubs (Thomas Vale). Nightclub
+# plus the listed beach/dayclub rooms. OMNIA Dayclub and every other venue
+# stay with Playmaker.
+GUESTLISTGO_POSH_VENUES = frozenset({
+    "TAO Nightclub",
+    "TAO Beach Dayclub",
+    "Marquee Nightclub",
+    "Marquee Dayclub",
+    "OMNIA Nightclub",
+    "Hakkasan Nightclub",
+})
 
 
 # --- auth -------------------------------------------------------------------
@@ -90,24 +105,54 @@ def normalize_posh_brand(value):
 
 
 def default_brand():
-    """POSH_DEFAULT_BRAND, or guestlistgo when unset, empty, or unrecognized."""
-    raw = os.environ.get(DEFAULT_BRAND_ENV, "guestlistgo")
+    """POSH_DEFAULT_BRAND when it names a known brand.
+
+    Unbranded /webhooks/posh no longer uses this: the venue decides.
+    Kept so a leftover env value is still readable. Unset, empty, or
+    unrecognized returns playmaker, the unmatched-venue brand.
+    """
+    raw = os.environ.get(DEFAULT_BRAND_ENV, "")
     if raw is None or str(raw).strip() == "":
-        return "guestlistgo"
+        return "playmaker"
     brand = normalize_posh_brand(raw)
     if brand:
         return brand
-    log.warning("%s=%r is not guestlistgo or playmaker; using guestlistgo", DEFAULT_BRAND_ENV, raw)
-    return "guestlistgo"
+    log.warning("%s=%r is not guestlistgo or playmaker; using playmaker", DEFAULT_BRAND_ENV, raw)
+    return "playmaker"
+
+
+def brand_from_posh_event(event_name):
+    """guestlistgo for the four TAO Group Posh clubs, otherwise playmaker.
+
+    Matching uses posh.venue_from_event, so TAO NC, TAO Beach, Marquee
+    Dayclub, DESEO: OMNIA, and Hakkasan Fridays resolve to the canonical
+    rooms. Drai's, XS, LIV, other clubs, and unmatched names are Playmaker.
+    """
+    try:
+        venue = posh.venue_from_event(event_name)
+    except Exception:  # noqa: BLE001 - a parse failure must not send GuestlistGo mail
+        venue = None
+    if venue in GUESTLISTGO_POSH_VENUES:
+        return "guestlistgo"
+    return "playmaker"
+
+
+def brand_from_posh_payload(payload):
+    """Brand for an unbranded Posh webhook body."""
+    event_name = ""
+    if isinstance(payload, dict):
+        event_name = payload.get("event_name") or ""
+    return brand_from_posh_event(event_name)
 
 
 def posh_webhook_brand(path):
-    """Intake brand for this request.
+    """Intake brand hint for this request.
 
     None when the path is not /webhooks/posh or /webhooks/posh/<brand>.
     "" when it is, but ?brand= or the path alias is not a known brand.
-    Otherwise guestlistgo or playmaker. A query brand wins over the path
-    alias. No explicit brand uses POSH_DEFAULT_BRAND (guestlistgo).
+    guestlistgo or playmaker when the query or path names that brand.
+    POSH_BRAND_AUTO when the URL has no brand: the caller then uses
+    brand_from_posh_payload. A query brand wins over the path alias.
     """
     parsed = urlparse(path or "")
     parts = [p for p in parsed.path.split("/") if p]
@@ -119,7 +164,14 @@ def posh_webhook_brand(path):
         return normalize_posh_brand(query)
     if path_brand:
         return normalize_posh_brand(path_brand)
-    return default_brand()
+    return POSH_BRAND_AUTO
+
+
+def resolve_posh_brand(path_brand, payload):
+    """Final intake brand. Explicit URL brand wins; otherwise the venue."""
+    if path_brand in POSH_BRANDS:
+        return path_brand
+    return brand_from_posh_payload(payload)
 
 
 def signature_header_names(headers):
@@ -443,8 +495,9 @@ class Intake:
     def accept(self, payload, brand=None):
         """Returns (status_code, message).
 
-        ``brand`` defaults to POSH_DEFAULT_BRAND (guestlistgo). The intake
-        message carries BRAND and SOURCE so parse_signup tags the job.
+        ``brand`` is guestlistgo or playmaker. Omit it to pick from the
+        event venue. The intake message carries BRAND and SOURCE so
+        parse_signup tags the job.
         """
         reason = should_ignore(payload)
         if reason:
@@ -452,7 +505,7 @@ class Intake:
         if str(payload.get("order_number") or "").strip() in handled_orders():
             log.info("Posh order %s already handled (posh_handled_orders); skipping", payload.get("order_number"))
             return 200, "duplicate (already handled)"
-        brand = normalize_posh_brand(brand) or default_brand()
+        brand = normalize_posh_brand(brand) or brand_from_posh_payload(payload)
         key = (payload.get("order_number") or "", payload.get("event_id") or "",
                (payload.get("account_email") or "").lower())
         night, how, start_local = resolve_night(payload, self.lookup)
@@ -1928,6 +1981,7 @@ def make_handler(intake, store=None):
                     raise ValueError("not an object")
             except ValueError:
                 return self._reply(400, "bad json")
+            brand = resolve_posh_brand(brand, payload)
             import queue_service
             receipt = None
             if queue_service.enabled() and not intake.dry_run:
@@ -1966,7 +2020,7 @@ def serve(intake, port=None, host="0.0.0.0", store=None):
     port = int(port if port is not None else os.environ.get("PORT", "8080"))
     server = ThreadingHTTPServer((host, port), make_handler(intake, store))
     threading.Thread(target=server.serve_forever, name="posh-webhook", daemon=True).start()
-    log.info("Posh webhook listening on :%d (POST /webhooks/posh brand=%s, GET /healthz, /dashboard, /newsletter/optin, /unsubscribe, /newsletter/export)%s",
-             server.server_address[1], default_brand(),
+    log.info("Posh webhook listening on :%d (POST /webhooks/posh brand=venue, GET /healthz, /dashboard, /newsletter/optin, /unsubscribe, /newsletter/export)%s",
+             server.server_address[1],
              "" if expected_token() else " - POSH_WEBHOOK_TOKEN not set, every webhook will be rejected")
     return server
