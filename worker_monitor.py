@@ -303,16 +303,16 @@ class Monitor:
     def _watches_posh(self):
         """Whether this worker should alert that Posh sign-ups went silent.
 
-        After Posh webhooks defaulted to GuestlistGo, a Playmaker worker with
-        AMY_WORKER_EXCLUDE_BRANDS=guestlistgo never sees those jobs. Alerting
-        "no Posh sign-up" on that worker would be a false alarm. A
-        GuestlistGo-only worker still skips the Playmaker-oriented watch.
+        Playmaker still receives Drai's, XS, LIV, and other non-TAO Posh
+        orders, so a Playmaker worker watches the shared webhook even when
+        it excludes GuestlistGo. The silence scan uses every Posh job, not
+        only this lane: a TAO / Marquee / OMNIA / Hakkasan order still
+        proves the webhook is alive. A GuestlistGo-only worker skips the
+        Playmaker-oriented watch.
         """
         if self.brand == "guestlistgo":
             return False
         if "playmaker" in self.exclude_brands:
-            return False
-        if "guestlistgo" in self.exclude_brands:
             return False
         return True
 
@@ -346,9 +346,13 @@ class Monitor:
             self.queue_error_since = now
         self.queue_error_last = what
 
-    def system_health(self, jobs, now):
+    def system_health(self, jobs, now, webhook_jobs=None):
         """Progress checks that are not about one job: queue API errors that
-        persist, and Posh sign-ups going silent on a Fri/Sat evening."""
+        persist, and Posh sign-ups going silent on a Fri/Sat evening.
+
+        ``jobs`` is this worker's lane. ``webhook_jobs`` is the full queue
+        when the Posh silence check should see the other brand's orders too.
+        """
         items = []
         if self.queue_error_since is not None and now - self.queue_error_since >= QUEUE_ERROR_SECONDS:
             items.append(system_item("queue_api_errors",
@@ -357,7 +361,8 @@ class Monitor:
                                      tried="worker keeps polling every 75 s", since=self.queue_error_since, now=now))
         local = datetime.fromtimestamp(now, PHOENIX)
         if self._watches_posh() and local.weekday() in (4, 5) and POSH_WATCH_HOURS[0] <= local.hour < POSH_WATCH_HOURS[1]:
-            posh = [float(j.get("created") or 0) for j in jobs
+            scan = jobs if webhook_jobs is None else webhook_jobs
+            posh = [float(j.get("created") or 0) for j in scan
                     if (j.get("raw") or {}).get("posh") or str((j.get("raw") or {}).get("source", "")).lower() == "posh"]
             last = max(posh, default=0.0)
             if now - last >= POSH_SILENCE_SECONDS:
@@ -466,12 +471,13 @@ class Monitor:
         return self._report(items, now)
 
     def find_problems(self, jobs, now):
+        webhook_jobs = list(jobs)
         jobs = [job for job in jobs if self.in_scope(job)]
         today = datetime.fromtimestamp(now, PHOENIX).date()
         last_pickup = read_last_pickup(self.dir)
         requeued = {k: v for k, v in _read_json(self.requeue_file, {}).items()
                     if now - float(v) < 7 * 86400}
-        items = list(self.health_items) + self.system_health(jobs, now)
+        items = list(self.health_items) + self.system_health(jobs, now, webhook_jobs=webhook_jobs)
         for job in jobs:
             state, raw = job.get("state") or "", job.get("raw") or {}
             created = float(job.get("created") or now)
