@@ -6,6 +6,12 @@ bounce is recorded once and never retried. Transient failures (timeouts,
 
 Store: AMY_CACHE_DIR/suppressed_emails.json (on Railway, /data). kadiance_olson@hotmail.com
 is always seeded so a volume wipe cannot put her back on the follow-up list.
+
+Zoho "550 5.4.6 Unusual sending activity detected" is a sender-side block on
+our own account, not a bad recipient. It is never a hard reject, and any
+stored entry caused by it is purged when the store is loaded (Dec 19-20 2026:
+six guest addresses were suppressed this way and their confirmations kept
+failing with "rejected address (suppressed; will not retry)").
 """
 from __future__ import annotations
 
@@ -65,6 +71,20 @@ _BOUNCE_RECIPIENT_RES = (
 _INGEST_KEY = "__ingest__"
 _cache: dict | None = None
 
+# Sender-side provider blocks (Zoho 5.4.6). The recipient is fine; retry later.
+_SENDER_BLOCK_RE = re.compile(r"(?i)(\b5\.4\.6\b|unusual sending activity|sending activity detected)")
+
+
+def is_sender_block(text) -> bool:
+    """True when the failure is our sending account being blocked (Zoho 5.4.6)."""
+    return bool(_SENDER_BLOCK_RE.search(str(text or "")))
+
+
+def _sender_block_entry(rec) -> bool:
+    if not isinstance(rec, dict):
+        return False
+    return is_sender_block(" ".join(str(rec.get(k) or "") for k in ("reason", "error")))
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -108,7 +128,15 @@ def load() -> dict:
             pass
         except Exception:  # noqa: BLE001
             log.exception("Ignoring unreadable suppression store %s", path)
+    purged = [addr for addr, rec in out.items()
+              if addr != _INGEST_KEY and addr not in SEED_SUPPRESSED and _sender_block_entry(rec)]
+    for addr in purged:
+        out.pop(addr, None)
     _cache = out
+    if purged:
+        log.warning("Purged %d suppression entr%s caused by a sender-side block (Zoho 5.4.6): %s",
+                    len(purged), "y" if len(purged) == 1 else "ies", ", ".join(sorted(purged)))
+        _save(out)
     return out
 
 
@@ -141,6 +169,9 @@ def is_suppressed(address: str) -> bool:
 def record(address: str, reason: str = "rejected", error: str = "", source: str = "") -> dict | None:
     addr = norm(address)
     if not addr or "@" not in addr or _is_internal(addr):
+        return None
+    if is_sender_block(f"{reason} {error}"):
+        log.warning("Not suppressing %s: sender-side block (Zoho 5.4.6), recipient is fine", addr)
         return None
     records = load()
     rec = dict(records.get(addr) or {})
@@ -185,6 +216,10 @@ def is_hard_reject(exc_or_code=None, body: str = "") -> bool:
     if isinstance(exc_or_code, smtplib.SMTPAuthenticationError):
         return False
     if isinstance(exc_or_code, (TimeoutError, ConnectionError)):
+        return False
+    if isinstance(exc_or_code, BaseException) and is_sender_block(f"{exc_or_code} {body or ''}"):
+        return False
+    if not isinstance(exc_or_code, BaseException) and is_sender_block(f"{exc_or_code or ''} {body or ''}"):
         return False
 
     text = body or ""
