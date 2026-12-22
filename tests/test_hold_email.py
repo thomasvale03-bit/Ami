@@ -121,23 +121,26 @@ def test_nye_hold_mentions_omnia_and_promoter_ticket_link(tmp_path):
            "end_date": "2027-01-03", "female_count": 1, "male_count": 1}
     p = worker_emails.hold_email("r", {}, req, [("OMNIA Nightclub", "2026-12-31", "unposted")])
     assert "OMNIA doesn't have a guest list on NYE" in p["text"]
-    playmaker_link = (
-        "https://tickets.taogroup.com/promoter/68d79ff5-3d04-4198-83d7-00330a1e6107"
-        "?utm_source=promoter&utm_id=68d79ff587c84397b19f00330a1e6107"
+    master_link = (
+        "https://tickets.taogroup.com/promoter/6590a01b-47ac-48eb-9781-53230ad120d9"
+        "?utm_source=promoter&utm_id=6590a01b23484488917953230ad120d9"
     )
-    assert playmaker_link in p["text"]
-    assert playmaker_link.replace("&", "&amp;") in p["html"] or playmaker_link in p["html"]
+    assert master_link in p["text"]
+    assert master_link.replace("&", "&amp;") in p["html"] or master_link in p["html"]
     gg = worker_emails.hold_email(
         "r", {"source": "guestlistgo"}, req, [("OMNIA Nightclub", "2026-12-31", "unposted")])
-    guestlistgo_link = "https://tickets.taogroup.com/promoter/659390be-4fe8-4e07-8eb6-367c0ad120d9"
-    assert guestlistgo_link in gg["text"]
-    assert guestlistgo_link in gg["html"]
-    assert "68d79ff5" not in gg["text"] and "68d79ff5" not in gg["html"]
+    assert master_link in gg["text"]
+    assert master_link in gg["html"] or master_link.replace("&", "&amp;") in gg["html"]
     posh = worker_emails.hold_email(
         "r", {"source": "Posh", "posh": {"order_number": "99"}}, req,
         [("OMNIA Nightclub", "2026-12-31", "unposted")])
-    assert guestlistgo_link in posh["text"]
-    assert "68d79ff5" not in posh["text"]
+    assert master_link in posh["text"]
+    for mail in (p, gg, posh):
+        blob = mail["text"] + mail["html"]
+        assert "68d79ff5" not in blob
+        assert "659390be" not in blob
+        assert "68d79ff587c84397b19f00330a1e6107" not in blob
+        assert "6590a01b23484488917953230ad120d9" in blob
     q = worker_emails.hold_email("r", {}, req, [("OMNIA Nightclub", "2027-01-02", "unposted")])
     assert "NYE" not in q["text"]
     # The partial confirmation's "Still to come" line carries the same NYE note.

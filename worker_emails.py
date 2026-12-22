@@ -1280,7 +1280,7 @@ def is_nye(iso):
 
 
 def nye_ticket_url(raw=None):
-    """TAO promoter master link for this sign-up's source."""
+    """TAO promoter master link for this sign-up."""
     import ticketsauce
     return ticketsauce.promoter_master_url(raw)
 

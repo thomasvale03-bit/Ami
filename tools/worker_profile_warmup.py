@@ -9,7 +9,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tao_portal  # noqa: E402
-from config.rules import PLAYMAKER_TAO_PROMOTER_URL, TAO_PROMOTER_URL  # noqa: E402
+from config.rules import TAO_PROMOTER_URL  # noqa: E402
 
 
 def log(msg):
@@ -24,7 +24,6 @@ def main():
         context, page = tao_portal._browser_page(p)
         try:
             page.goto(TAO_PROMOTER_URL, wait_until="domcontentloaded", timeout=60000)
-            page.goto(PLAYMAKER_TAO_PROMOTER_URL, wait_until="domcontentloaded", timeout=60000)
             deadline = time.time() + minutes * 60
             while time.time() < deadline:
                 try:

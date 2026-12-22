@@ -21,48 +21,12 @@ log = logging.getLogger("amy.ticketsauce")
 ORG_PID = os.environ.get("TICKETSAUCE_PID", "61aa6d22-0a44-4f7b-9a62-5d970ad1213e")
 FEED_URL = "https://events.ticketsauce.com/events/events_by_organization/"
 
-# TicketSauce utm_id for the Posh / GuestlistGo promoter account (659390be).
-# Public attribution tag, not a credential, and not the UUID in the path.
-# Leave unset until that account's tracking id is confirmed; override with
-# TAO_PROMOTER_UTM_ID in Railway.
-PROMOTER_UTM_ID = os.environ.get("TAO_PROMOTER_UTM_ID", "").strip()
-PLAYMAKER_PROMOTER_UTM_ID = "68d79ff587c84397b19f00330a1e6107"
+# TicketSauce utm_id for the current TAO promoter account (6590a01b).
+# Public attribution tag from the master link, not a credential.
+PROMOTER_UTM_ID = "6590a01b23484488917953230ad120d9"
+PLAYMAKER_PROMOTER_UTM_ID = PROMOTER_UTM_ID
 
 GUEST_LIST_PREFIX = "guest list"
-
-
-def tao_account(raw=None):
-    """'playmaker' or 'guestlistgo' for TAO promoter attribution.
-
-    playmakerentertainment.com submission forms (source playmaker, or a
-    Gmail-parsed Playmaker notice with no source line) use the Playmaker
-    account. Posh orders and guestlistgo.me sign-ups use the GuestlistGo
-    account, including Playmaker-branded Posh jobs.
-    """
-    raw = raw or {}
-    try:
-        from worker_brand import job_brand
-        if job_brand(raw) == "guestlistgo":
-            return "guestlistgo"
-    except Exception:  # noqa: BLE001 - brand helper missing should not crash tagging
-        pass
-    try:
-        import posh
-        if posh.is_posh_order(raw):
-            return "guestlistgo"
-    except Exception:  # noqa: BLE001
-        pass
-    source = str(raw.get("source") or "").strip().lower()
-    if source in ("posh", "guestlistgo"):
-        return "guestlistgo"
-    blob = " ".join(str(raw.get(key) or "") for key in (
-        "originating_page", "submitted_from", "form_ref", "promoter")).lower()
-    if "guestlistgo" in blob.replace(" ", "") or "guestlistgo.me" in blob:
-        return "guestlistgo"
-    ref = str(raw.get("form_ref") or raw.get("ref") or "").strip().lower()
-    if ref.startswith("gg-"):
-        return "guestlistgo"
-    return "playmaker"
 
 
 def with_signup_source(guest, raw):
@@ -78,19 +42,15 @@ def with_signup_source(guest, raw):
 
 
 def promoter_master_url(raw=None):
-    """TAO promoter master link for this sign-up's source."""
+    """TAO promoter master link. Every sign-up source uses the same account."""
     from config import rules
-    if tao_account(raw) == "playmaker":
-        return rules.PLAYMAKER_TAO_PROMOTER_URL
     return rules.TAO_PROMOTER_URL
 
 
 def promoter_utm_id(raw=None):
-    """TicketSauce utm_id for this sign-up, or '' when none is configured."""
-    if tao_account(raw) == "playmaker":
-        from config import rules
-        return rules.PLAYMAKER_TAO_PROMOTER_UTM_ID
-    return PROMOTER_UTM_ID
+    """TicketSauce utm_id for TAO event and ticket links."""
+    from config import rules
+    return rules.TAO_PROMOTER_UTM_ID or PROMOTER_UTM_ID
 
 
 def _strip_promoter_tag(url):
@@ -117,9 +77,8 @@ def _strip_promoter_tag(url):
 def promoter_link(url, raw=None):
     """Tag a TAO event/ticket URL for this sign-up's promoter account.
 
-    Master promoter URLs are replaced with the source-specific master link
-    (Playmaker keeps its utm query; GuestlistGo / Posh stays a clean path).
-    Event links get that account's utm_source=promoter&utm_id=... tag.
+    Master promoter URLs are replaced with the current master link.
+    Event links get utm_source=promoter&utm_id=... for that account.
     Non-TAO ticket links are left alone.
     """
     if not url:
