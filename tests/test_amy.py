@@ -254,6 +254,11 @@ class TaoSafetyTests(unittest.TestCase):
         )
         self.assertNotIn("68d79ff5", rules.TAO_PROMOTER_URL)
         self.assertNotIn("utm_id=", rules.TAO_PROMOTER_URL)
+        self.assertEqual(
+            rules.PLAYMAKER_TAO_PROMOTER_URL,
+            "https://tickets.taogroup.com/promoter/68d79ff5-3d04-4198-83d7-00330a1e6107"
+            "?utm_source=promoter&utm_id=68d79ff587c84397b19f00330a1e6107",
+        )
 
 
 class UncertainSubmissionTests(unittest.TestCase):

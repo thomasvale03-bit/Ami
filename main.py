@@ -664,7 +664,7 @@ def process_one_request(raw, dry_run=True, today=None, now=None):
             })
             return True
         try:
-            result = tao_portal.submit_registration(listing, request)
+            result = tao_portal.submit_registration(listing, ticketsauce.with_signup_source(request, raw))
         except tao_portal.SubmissionUncertain as exc:
             # The order may exist at TAO: flag it, never retry automatically.
             exceptions.append({"date": date_obj.isoformat(), "issue": (
@@ -715,7 +715,8 @@ def process_one_request(raw, dry_run=True, today=None, now=None):
         return listing
 
     try:
-        _book_nights(request, today, checker, dayclub_checker, book, exceptions)
+        with tao_portal.using_signup(raw):
+            _book_nights(request, today, checker, dayclub_checker, book, exceptions)
     except tao_portal.TaoBlocked as exc:
         # Blocked before anything was read, so nothing was submitted.
         return {"status": "action_needed", "issue": f"Amy could not book: {exc}. Nothing was submitted.",
@@ -996,8 +997,8 @@ def concierge_handoff(service, message_id, raw, dry_run):
         dayclub = next((dv for dv in dayclub_candidates(request) if (dv, d) in catalog), None) if live else None
         # Direct sign-up links for the chosen venue(s), for AMYI's job. Only
         # present when live on the feed.
-        signup_url = ticketsauce.promoter_link((catalog.get((chosen, d)) or {}).get("url"))
-        dayclub_url = ticketsauce.promoter_link((catalog.get((dayclub, d)) or {}).get("url")) if dayclub else None
+        signup_url = ticketsauce.promoter_link((catalog.get((chosen, d)) or {}).get("url"), raw)
+        dayclub_url = ticketsauce.promoter_link((catalog.get((dayclub, d)) or {}).get("url"), raw) if dayclub else None
         nights.append({"date": d.isoformat(), "venue": chosen,
                        "backups": [v for v in opts if v != chosen][:3],
                        "dayclub": dayclub, "rerouted_from": rerouted_from,
@@ -1042,7 +1043,7 @@ def concierge_handoff(service, message_id, raw, dry_run):
     ghtml = html_emails.concierge_confirmation_html(
         request["first_name"], nights,
         html_emails.party_size(request.get("female_count"), request.get("male_count")), drais=drais)
-    jobs = concierge_jobs(request, nights, message_id)
+    jobs = concierge_jobs(request, nights, message_id, raw=raw)
     job_dates = {j.get("date") for j in jobs}
     pending = [n for n in nights if n["date"] not in job_dates]
     tsub = tbody = None
@@ -1104,14 +1105,19 @@ def concierge_handoff(service, message_id, raw, dry_run):
     return gmail_client.PROCESSED_LABEL
 
 
-def concierge_jobs(request, nights, message_id):
+def concierge_jobs(request, nights, message_id, raw=None):
     """Assisted jobs for every concierge night that has a live sign-up link
     (main venue and dayclub). Nights without a link yield no job."""
     jobs = []
+    guest = dict(request or {})
+    if isinstance(raw, dict):
+        for key in ("source", "promoter", "brand", "hold_brand", "form_ref", "originating_page", "posh"):
+            if raw.get(key) not in (None, "") and not guest.get(key):
+                guest[key] = raw.get(key)
     for n in nights:
         for venue, url in ((n["venue"], n.get("signup_url")), (n.get("dayclub"), n.get("dayclub_url"))):
             if url and tao_portal.is_safe_pass_url(url):
-                jobs.append(assisted_jobs.make_job(url, request, venue=venue, date=n["date"], ref=message_id))
+                jobs.append(assisted_jobs.make_job(url, guest, venue=venue, date=n["date"], ref=message_id))
     return jobs
 
 
@@ -1189,7 +1195,7 @@ def send_signup_links(service, message_id, raw, dry_run):
              "nights": drais_nights} if drais_nights else None
 
     subject, body = guest_signup_links_email(
-        request["first_name"], nights, rules.TAO_PROMOTER_URL, drais=drais)
+        request["first_name"], nights, ticketsauce.promoter_master_url(raw), drais=drais)
 
     if dry_run:
         print(f"[dry run] guest links to {request['email']} (cc {rules.PLAYMAKER_EMAIL}):\n{subject}\n{body}")
@@ -1262,7 +1268,7 @@ def manual_handoff(service, message_id, raw, dry_run):
              "female_count": request["female_count"], "male_count": request["male_count"],
              "nights": drais_nights} if drais_nights else None
 
-    subject, body = manual_work_order(request, nights, rules.TAO_PROMOTER_URL, drais_nights)
+    subject, body = manual_work_order(request, nights, ticketsauce.promoter_master_url(raw), drais_nights)
     body += f"\n\nRef: {message_id}"
     csubject, cbody = manual_confirmation_draft(request, nights, drais=drais)
 
