@@ -38,6 +38,8 @@ import logging
 import os
 import re
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date
 from urllib.parse import urlparse
 
@@ -185,6 +187,33 @@ def gender_of(context):
 
 _catalog = None  # {(venue, date): url}, loaded once per run
 _snapshot = None  # cached live catalog (TicketSauce feed) per cycle
+_promoter_url_override = ContextVar("tao_promoter_url", default=None)
+
+
+def current_promoter_url():
+    """Promoter master link for the job currently being booked."""
+    # Local mock pages replace TAO_PROMOTER_URL; keep using that stand-in.
+    if TAO_PROMOTER_URL and "tickets.taogroup.com" not in TAO_PROMOTER_URL:
+        return TAO_PROMOTER_URL
+    return _promoter_url_override.get() or TAO_PROMOTER_URL
+
+
+@contextmanager
+def using_promoter_url(url):
+    """Book through ``url`` until the with-block ends."""
+    token = _promoter_url_override.set(url or None)
+    try:
+        yield current_promoter_url()
+    finally:
+        _promoter_url_override.reset(token)
+
+
+@contextmanager
+def using_signup(raw):
+    """Book through the TAO master link that matches this sign-up's source."""
+    import ticketsauce
+    with using_promoter_url(ticketsauce.promoter_master_url(raw)):
+        yield current_promoter_url()
 
 
 def browser_proxy():
@@ -325,7 +354,7 @@ def recover_failed_load(page, url, reason):
     Raises ListingUnreadable only after refresh AND a new tab both fail.
     Never implies the list is closed; callers retry later and flag the
     evening GUESTLIST EXEMPTIONS email (Tom, Dec 1 2026)."""
-    url = url or TAO_PROMOTER_URL
+    url = url or current_promoter_url()
     short = (reason or "unreadable page")[:200]
     log.warning("Page load failed (%s) at %s; refreshing the same tab", short, url[:160])
     try:
@@ -474,7 +503,7 @@ def _goto_promoter(page, url=None):
     (wait for load); if it is still failing, close it and open a fresh tab
     to the same URL. Only after both fail does this raise ListingUnreadable
     (retry later, never 'closed'). Returns the (possibly new) page."""
-    url = url or TAO_PROMOTER_URL
+    url = url or current_promoter_url()
     try:
         page.goto(url, wait_until="domcontentloaded", timeout=PAGE_LOAD_TIMEOUT_MS)
         if hasattr(_raw_page(page), "wait_for_load_state"):
@@ -563,7 +592,7 @@ def _open_via_promoter(page, url):
         # before declaring the link missing. Still not a closed list.
         log.warning("Pass link still missing after reloads; opening a new promoter tab")
         try:
-            page = _open_new_tab_to(page, TAO_PROMOTER_URL, "Pass link missing on promoter page",
+            page = _open_new_tab_to(page, current_promoter_url(), "Pass link missing on promoter page",
                                     require_readable=False)
             hrefs = page.locator("a").evaluate_all("els => els.map(a => a.href)")
             idx = _find_link_index(hrefs, url)

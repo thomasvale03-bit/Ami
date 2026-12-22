@@ -1001,6 +1001,11 @@ class Worker:
         """Book every requested venue/night. With `waiting` (a list), a night
         whose list is simply not posted yet is recorded there and the other
         nights still book; without it the first such night stops the job."""
+        import tao_portal
+        with tao_portal.using_signup(raw):
+            return self._book_all_with_promoter(job, raw, rehearse=rehearse, token=token, waiting=waiting)
+
+    def _book_all_with_promoter(self, job, raw, *, rehearse, token=None, waiting=None):
         from config import rules
         from rules_engine import ActionNeeded, normalize_guest_request
         try:
@@ -1669,7 +1674,10 @@ class Worker:
     def _submit_tao_once(self, ref, venue, night, listing, request, party, rehearse, token, ledger_key, key,
                          total_parts=1, part_no=1):
         import tao_portal
-        guest = {**request, "female_count": party["female_count"], "male_count": party["male_count"]}
+        import ticketsauce
+        guest = ticketsauce.with_signup_source(
+            {**request, "female_count": party["female_count"], "male_count": party["male_count"]},
+            getattr(self, "_job_raw", None))
         shot = self._shot_path(ref, venue, night, "rehearsal" if rehearse else "confirmation")
         if part_no > 1:
             shot = shot.replace(".png", f"-split{part_no}.png")
@@ -2321,9 +2329,11 @@ def probe():
     list the fields found. Fills nothing and never clicks submit."""
     import re
     import tao_portal
-    from config.rules import TAO_PROMOTER_URL
+    from config.rules import PLAYMAKER_TAO_PROMOTER_URL, TAO_PROMOTER_URL
     from playwright.sync_api import sync_playwright
-    report = {"outbound_proxy": bool(tao_portal.browser_proxy()), "promoter_url": TAO_PROMOTER_URL}
+    report = {"outbound_proxy": bool(tao_portal.browser_proxy()),
+              "promoter_url": TAO_PROMOTER_URL,
+              "playmaker_promoter_url": PLAYMAKER_TAO_PROMOTER_URL}
     started = time.time()
     with sync_playwright() as p:
         closable, page = tao_portal._browser_page(p)

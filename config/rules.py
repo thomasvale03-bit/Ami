@@ -571,12 +571,18 @@ DAYLIFE_AUTO_VENUES_PAUSED_IN_OFFSEASON = {
     "TAO Beach Dayclub", "Liquid Pool Lounge", "Palm Tree Beach Club"
 }
 
-# Playmaker's TAO Group Hospitality promoter master link (Tom, Dec 22 2026).
-# The path UUID attributes visits. TicketSauce's separate utm_id, when known,
-# is applied to event/ticket URLs by ticketsauce.promoter_link().
+# TAO Group Hospitality promoter master links (Tom, Dec 22 2026).
+# Posh and guestlistgo.me keep the 659390be account. playmakerentertainment.com
+# submission forms use the 68d79ff5 account, including its TicketSauce utm_id.
+# ticketsauce.promoter_master_url(raw) picks the link for one sign-up.
 TAO_PROMOTER_URL = (
     "https://tickets.taogroup.com/promoter/659390be-4fe8-4e07-8eb6-367c0ad120d9"
 )
+PLAYMAKER_TAO_PROMOTER_URL = (
+    "https://tickets.taogroup.com/promoter/68d79ff5-3d04-4198-83d7-00330a1e6107"
+    "?utm_source=promoter&utm_id=68d79ff587c84397b19f00330a1e6107"
+)
+PLAYMAKER_TAO_PROMOTER_UTM_ID = "68d79ff587c84397b19f00330a1e6107"
 
 # Written provider authorization for automated $0 Guest List registrations.
 # Signed copy: PME_POA.pdf (kept outside this repository). Scope: $0 Guest
@@ -728,7 +734,6 @@ def date_tickets_only_map():
     """
     from pathlib import Path
     import json
-    import ticketsauce
     path = Path(__file__).resolve().parent.parent / "data" / "date_tickets_only.json"
     try:
         data = json.loads(path.read_text())
@@ -754,7 +759,7 @@ def date_tickets_only_map():
                 t_url = str(t.get("url") or "").strip()
                 if not t_url.startswith("https://"):
                     continue
-                t_url = ticketsauce.promoter_link(t_url)
+                t_url = t_url
                 venue_raw = str(t.get("venue") or "").strip()
                 venue = normalize_venue_name(venue_raw) if venue_raw else ""
                 label = str(t.get("label") or "").strip() or venue or venue_raw
@@ -765,7 +770,7 @@ def date_tickets_only_map():
         name = normalize_venue_name(spec.get("venue")) if spec.get("venue") else ""
         url = str(spec.get("url") or "").strip()
         if url:
-            url = ticketsauce.promoter_link(url)
+            url = url
         key = str(day)[:10]
         applies = []
         for v in (spec.get("requested_venues") or []):

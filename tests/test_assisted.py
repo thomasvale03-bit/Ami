@@ -23,8 +23,14 @@ GUEST = {"first_name": "Ana", "last_name": "Ruiz", "email": "ana@example.com", "
 class JobTests(unittest.TestCase):
     def test_roundtrip_and_promoter_tag(self):
         job = assisted_jobs.make_job(URL, GUEST, venue="OMNIA Nightclub", date="2026-10-17", ref="m1")
-        self.assertEqual(job["url"], URL)
-        self.assertNotIn("68d79ff5", job["url"])
+        self.assertEqual(
+            job["url"],
+            URL + "?utm_source=promoter&utm_id=68d79ff587c84397b19f00330a1e6107",
+        )
+        gg = assisted_jobs.make_job(URL, dict(GUEST, source="guestlistgo"),
+                                    venue="OMNIA Nightclub", date="2026-10-17", ref="m1")
+        self.assertEqual(gg["url"], URL)
+        self.assertNotIn("68d79ff5", gg["url"])
         back = assisted_jobs.decode(assisted_jobs.encode(job))
         self.assertEqual(back["email"], "ana@example.com")
         self.assertEqual((back["female_count"], back["male_count"]), (2, 1))

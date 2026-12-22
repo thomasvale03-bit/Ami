@@ -21,54 +21,119 @@ log = logging.getLogger("amy.ticketsauce")
 ORG_PID = os.environ.get("TICKETSAUCE_PID", "61aa6d22-0a44-4f7b-9a62-5d970ad1213e")
 FEED_URL = "https://events.ticketsauce.com/events/events_by_organization/"
 
-# TicketSauce utm_id for Playmaker's current promoter account. This is a
-# public attribution tag, not a credential, and it is not the same value as
-# the UUID in TAO_PROMOTER_URL. Leave unset until the live promoter page's
-# tracking id is confirmed; override with TAO_PROMOTER_UTM_ID in Railway.
+# TicketSauce utm_id for the Posh / GuestlistGo promoter account (659390be).
+# Public attribution tag, not a credential, and not the UUID in the path.
+# Leave unset until that account's tracking id is confirmed; override with
+# TAO_PROMOTER_UTM_ID in Railway.
 PROMOTER_UTM_ID = os.environ.get("TAO_PROMOTER_UTM_ID", "").strip()
-# Retired Playmaker tracking id from the previous promoter master link.
-OLD_PROMOTER_UTM_IDS = frozenset({"68d79ff587c84397b19f00330a1e6107"})
+PLAYMAKER_PROMOTER_UTM_ID = "68d79ff587c84397b19f00330a1e6107"
 
 GUEST_LIST_PREFIX = "guest list"
 
 
-def _strip_retired_promoter_tag(url):
-    """Drop the previous Playmaker utm_id so old links cannot keep crediting it."""
-    if not url or not any(old in url for old in OLD_PROMOTER_UTM_IDS):
+def tao_account(raw=None):
+    """'playmaker' or 'guestlistgo' for TAO promoter attribution.
+
+    playmakerentertainment.com submission forms (source playmaker, or a
+    Gmail-parsed Playmaker notice with no source line) use the Playmaker
+    account. Posh orders and guestlistgo.me sign-ups use the GuestlistGo
+    account, including Playmaker-branded Posh jobs.
+    """
+    raw = raw or {}
+    try:
+        from worker_brand import job_brand
+        if job_brand(raw) == "guestlistgo":
+            return "guestlistgo"
+    except Exception:  # noqa: BLE001 - brand helper missing should not crash tagging
+        pass
+    try:
+        import posh
+        if posh.is_posh_order(raw):
+            return "guestlistgo"
+    except Exception:  # noqa: BLE001
+        pass
+    source = str(raw.get("source") or "").strip().lower()
+    if source in ("posh", "guestlistgo"):
+        return "guestlistgo"
+    blob = " ".join(str(raw.get(key) or "") for key in (
+        "originating_page", "submitted_from", "form_ref", "promoter")).lower()
+    if "guestlistgo" in blob.replace(" ", "") or "guestlistgo.me" in blob:
+        return "guestlistgo"
+    ref = str(raw.get("form_ref") or raw.get("ref") or "").strip().lower()
+    if ref.startswith("gg-"):
+        return "guestlistgo"
+    return "playmaker"
+
+
+def with_signup_source(guest, raw):
+    """Copy source fields from the intake record onto a booking guest dict."""
+    out = dict(guest or {})
+    if not isinstance(raw, dict):
+        return out
+    for key in ("source", "promoter", "brand", "hold_brand", "form_ref",
+                "originating_page", "posh"):
+        if raw.get(key) not in (None, "") and not out.get(key):
+            out[key] = raw.get(key)
+    return out
+
+
+def promoter_master_url(raw=None):
+    """TAO promoter master link for this sign-up's source."""
+    from config import rules
+    if tao_account(raw) == "playmaker":
+        return rules.PLAYMAKER_TAO_PROMOTER_URL
+    return rules.TAO_PROMOTER_URL
+
+
+def promoter_utm_id(raw=None):
+    """TicketSauce utm_id for this sign-up, or '' when none is configured."""
+    if tao_account(raw) == "playmaker":
+        from config import rules
+        return rules.PLAYMAKER_TAO_PROMOTER_UTM_ID
+    return PROMOTER_UTM_ID
+
+
+def _strip_promoter_tag(url):
+    """Drop promoter utm tags so the other account's id cannot stick."""
+    if not url or ("utm_id=" not in url and "utm_source=" not in url):
         return url
     from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
     parts = urlsplit(url)
     kept = []
+    dropped = False
     for key, value in parse_qsl(parts.query, keep_blank_values=True):
-        if key == "utm_id" and value in OLD_PROMOTER_UTM_IDS:
+        if key == "utm_id":
+            dropped = True
             continue
         if key == "utm_source" and value == "promoter":
+            dropped = True
             continue
         kept.append((key, value))
+    if not dropped:
+        return url
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(kept), parts.fragment))
 
 
-def promoter_link(url):
-    """Tag a TAO event/ticket URL with Playmaker's promoter tracking id.
+def promoter_link(url, raw=None):
+    """Tag a TAO event/ticket URL for this sign-up's promoter account.
 
-    The master promoter page attributes by its path UUID, so that URL is
-    returned clean. Retired utm_id values are stripped. A current
-    PROMOTER_UTM_ID is appended only to tickets.taogroup.com event links
-    that are not already tagged.
+    Master promoter URLs are replaced with the source-specific master link
+    (Playmaker keeps its utm query; GuestlistGo / Posh stays a clean path).
+    Event links get that account's utm_source=promoter&utm_id=... tag.
+    Non-TAO ticket links are left alone.
     """
     if not url:
         return url
-    url = _strip_retired_promoter_tag(url)
     if "tickets.taogroup.com" not in url:
         return url
     if "/promoter/" in url:
-        from urllib.parse import urlsplit, urlunsplit
-        parts = urlsplit(url)
-        return urlunsplit((parts.scheme, parts.netloc, parts.path, "", parts.fragment))
-    if not PROMOTER_UTM_ID or "utm_id=" in url:
+        return promoter_master_url(raw)
+    url = _strip_promoter_tag(url)
+    utm = promoter_utm_id(raw)
+    if not utm or "utm_id=" in url:
         return url
     sep = "&" if "?" in url else "?"
-    return f"{url}{sep}utm_source=promoter&utm_id={PROMOTER_UTM_ID}"
+    return f"{url}{sep}utm_source=promoter&utm_id={utm}"
 
 
 def _fetch():

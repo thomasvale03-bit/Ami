@@ -82,13 +82,13 @@ def update_subject(subject, bookings):
     return ("Updated: " + subject + tail).replace(",", "").replace(";", "")
 
 
-def pending_note(pending):
+def pending_note(pending, raw=None):
     """Guest-facing line for nights of the same request still waiting for
     their guest list to open (they follow in one Updated confirmation)."""
     if not pending:
         return ""
     items = "; ".join(f"{_long(n)} - {v}" for v, n in sorted(pending, key=lambda p: (p[1], p[0])))
-    nye = nye_note([n for _, n in pending])
+    nye = nye_note([n for _, n in pending], raw=raw)
     return (f"Still to come: {items}. That guest list isn't posted yet. We'll sign you up as soon as "
             "it opens and send you one updated confirmation." + ((" " + nye) if nye else ""))
 
@@ -598,7 +598,7 @@ def guest_email(request, bookings, update=False, pending=None, raw=None):
     gg = hold_brand(raw) == "guestlistgo"
     brand = "guestlistgo" if gg else "playmaker"
     first = request.get("first_name") or "there"
-    waiting = pending_note(pending)
+    waiting = pending_note(pending, raw=raw)
     label = date_label(request["start_date"], request["end_date"])
     notice = html_emails.FALLBACK_NOTICE
     rules = None
@@ -1119,7 +1119,7 @@ def door_guest_email(key, request, bookings, raw=None, pending=None):
         lines = door_lines(key, request, raw, b["date"], brand, rule)
         door_text.append("\n".join(lines))
         cards.append(_zouk_door_html(lines))
-    waiting = pending_note(pending)
+    waiting = pending_note(pending, raw=raw)
     tao_note = ""
     if other:
         tao_note = (f"For {_names([b['venue'] for b in other])}: download the TAO Group Hospitality Rewards app, "
@@ -1279,17 +1279,18 @@ def is_nye(iso):
     return d.month == 12 and d.day == 31
 
 
-def nye_ticket_url():
-    """Playmaker's TAO promoter master link."""
-    return rules.TAO_PROMOTER_URL
+def nye_ticket_url(raw=None):
+    """TAO promoter master link for this sign-up's source."""
+    import ticketsauce
+    return ticketsauce.promoter_master_url(raw)
 
 
-def nye_note(nights):
+def nye_note(nights, raw=None):
     """Guest line for a New Year's Eve night still waiting (OMNIA has no NYE
     guest list; NYE lists open in late December)."""
     if not any(is_nye(n) for n in nights or ()):
         return ""
-    url = nye_ticket_url()
+    url = nye_ticket_url(raw)
     return ("Heads up for New Year's Eve: OMNIA doesn't have a guest list on NYE, and New Year's Eve "
             "guest lists usually don't open until late December. If you'd rather lock in your NYE plans "
             "now, tickets are here: " + url)
@@ -1318,20 +1319,30 @@ def _ticket_label(t):
     return (t.get("label") or t.get("venue") or "Tickets").strip()
 
 
-def _item_tickets(item):
+def _tag_ticket_url(url, raw=None):
+    import ticketsauce
+    return ticketsauce.promoter_link(url, raw)
+
+
+def _item_tickets(item, raw=None):
     tickets = [t for t in (item.get("tickets") or ()) if isinstance(t, dict) and t.get("url")]
     if tickets:
-        return tickets
-    url = item.get("url") or ""
+        tagged = []
+        for t in tickets:
+            row = dict(t)
+            row["url"] = _tag_ticket_url(row.get("url"), raw)
+            tagged.append(row)
+        return tagged
+    url = _tag_ticket_url(item.get("url") or "", raw)
     if not url:
         return []
     label = (item.get("ticket_venue") or "").strip() or "tickets"
     return [{"url": url, "label": label, "venue": label}]
 
 
-def _all_ticket_links(items):
+def _all_ticket_links(items, raw=None):
     """Unique (label, url) pairs, preferring the longest NYE list when present."""
-    nye_lists = [_item_tickets(i) for i in items if _tickets_only_is_nye(i)]
+    nye_lists = [_item_tickets(i, raw=raw) for i in items if _tickets_only_is_nye(i)]
     chosen = max(nye_lists, key=len) if nye_lists else []
     links = []
     seen = set()
@@ -1381,16 +1392,16 @@ def tickets_only_email(raw, request, items):
                else "Questions? Email info@playmakerentertainment.com")
     first = request.get("first_name") or "there"
     dates = sorted({i["date"] for i in items})
-    nye_links = _all_ticket_links(items)
+    nye_links = _all_ticket_links(items, raw=raw)
     urls = []
     for i in items:
-        for t in _item_tickets(i):
+        for t in _item_tickets(i, raw=raw):
             if t.get("url"):
                 urls.append(t["url"])
     urls = list(dict.fromkeys(urls))
     all_nye = all(_tickets_only_is_nye(i) for i in items)
     ticket_venue = (items[0].get("ticket_venue") or "").strip()
-    url = items[0].get("url") or (urls[0] if urls else "")
+    url = _tag_ticket_url(items[0].get("url") or "", raw) or (urls[0] if urls else "")
 
     nye_intro = ("Thanks for your guest list request for New Year's Eve. The guest list isn't "
                  "available for New Year's Eve, but if you'd like to book your spot, use one "
@@ -1449,7 +1460,7 @@ def tickets_only_email(raw, request, items):
                 seen.add("nye")
                 paras.append("New Year's Eve: the guest list isn't available, but if you'd like to "
                              "book your spot, use one of these links to get your tickets:")
-                links = nye_links or [( (i.get("ticket_venue") or "Tickets"), i.get("url") or "" )]
+                links = nye_links or [( (i.get("ticket_venue") or "Tickets"), _tag_ticket_url(i.get("url") or "", raw) )]
                 for label, turl in links:
                     if not turl:
                         continue
@@ -1457,7 +1468,7 @@ def tickets_only_email(raw, request, items):
                     rows.append(("New Year's Eve", label, "Tickets for sale"))
                     ticket_links.append((label, turl))
             else:
-                d, u = i["date"], i.get("url") or ""
+                d, u = i["date"], _tag_ticket_url(i.get("url") or "", raw)
                 venue = (i.get("ticket_venue") or "").strip()
                 key = (d, u, venue)
                 if key in seen:
@@ -1538,7 +1549,7 @@ def hold_email(ref, raw, request, held, update=False, booked=False):
     if booked:
         paras.append("Any nights that already went through stay active, and your confirmation email will list everything.")
         paras.append(CAPACITY_LINE)
-    nye = nye_note([n for _, n, _ in held])
+    nye = nye_note([n for _, n, _ in held], raw=raw)
     if nye:
         paras.append(nye)
     text = "\n\n".join([
@@ -1551,7 +1562,7 @@ def hold_email(ref, raw, request, held, update=False, booked=False):
     ])
     rows = [(_hold_short(n), v, HOLD_STATUS[k]) for v, n, k in held]
     html = html_emails.render_hold_status(first, rows, paras, brand=brand,
-                                          ticket_url=nye_ticket_url() if nye else None)
+                                          ticket_url=nye_ticket_url(raw) if nye else None)
     subject = f"We received your guest list request for {label} - on hold for now"
     if update:
         nights = " + ".join(dict.fromkeys(_hold_short(n) for _, n, _ in held))

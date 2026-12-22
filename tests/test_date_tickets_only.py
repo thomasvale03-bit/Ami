@@ -14,6 +14,8 @@ from tests.test_hold_email import TEAM
 DEC25_URL = (
     "https://tickets.taogroup.com/e/marquee-nightclub-las-vegas-12-25-2026/tickets"
 )
+PLAYMAKER_UTM = "utm_source=promoter&utm_id=68d79ff587c84397b19f00330a1e6107"
+DEC25_PLAYMAKER_URL = DEC25_URL + "?" + PLAYMAKER_UTM
 
 DEC31_TICKETS = [
     ("OMNIA Nightclub",
@@ -72,9 +74,9 @@ def test_tickets_only_email_is_warm_and_branded():
     assert p["subject"] == "Your December 25 guest list request - tickets at Marquee Nightclub"
     assert "guest list isn't available" in p["text"]
     assert "Marquee Nightclub has tickets for sale" in p["text"]
-    assert DEC25_URL in p["text"]
-    assert DEC25_URL in p["html"]
-    assert "68d79ff5" not in p["text"] and "68d79ff5" not in p["html"]
+    assert DEC25_PLAYMAKER_URL in p["text"]
+    assert DEC25_PLAYMAKER_URL in p["html"] or DEC25_PLAYMAKER_URL.replace("&", "&amp;") in p["html"]
+    assert "68d79ff5" in p["text"] and "68d79ff5" in p["html"]
     assert "Playmaker Entertainment" in p["text"]
     assert "skip" not in p["text"].lower() and "skip" not in p["html"].lower()
     assert "702" not in p["text"] and "$" not in p["text"]
@@ -82,7 +84,13 @@ def test_tickets_only_email_is_warm_and_branded():
     assert q["from"] == "confirmations@guestlistgo.me" and "bcc" not in q and "cc" not in q
     assert "playmaker" not in (q["text"] + q["html"]).lower()
     assert "GuestlistGo" in q["text"]
+    assert DEC25_URL in q["text"]
+    assert "68d79ff5" not in q["text"] and "68d79ff5" not in q["html"]
     assert q["subject"] == p["subject"]  # stable dedupe key, independent of brand
+    posh = worker_emails.tickets_only_email(
+        {"source": "Posh", "posh": {"order_number": "77"}}, req, items)
+    assert DEC25_URL in posh["text"]
+    assert "68d79ff5" not in posh["text"]
 
 
 def test_completion_accepts_dec25_tickets_only_without_bookings():
