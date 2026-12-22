@@ -121,8 +121,9 @@ def test_nye_hold_mentions_omnia_and_promoter_ticket_link(tmp_path):
            "end_date": "2027-01-03", "female_count": 1, "male_count": 1}
     p = worker_emails.hold_email("r", {}, req, [("OMNIA Nightclub", "2026-12-31", "unposted")])
     assert "OMNIA doesn't have a guest list on NYE" in p["text"]
-    assert "utm_source=promoter&utm_id=68d79ff587c84397b19f00330a1e6107" in p["text"]
-    assert "utm_source=promoter&amp;utm_id=68d79ff587c84397b19f00330a1e6107" in p["html"]
+    assert "https://tickets.taogroup.com/promoter/659390be-4fe8-4e07-8eb6-367c0ad120d9" in p["text"]
+    assert "https://tickets.taogroup.com/promoter/659390be-4fe8-4e07-8eb6-367c0ad120d9" in p["html"]
+    assert "68d79ff5" not in p["text"] and "68d79ff5" not in p["html"]
     q = worker_emails.hold_email("r", {}, req, [("OMNIA Nightclub", "2027-01-02", "unposted")])
     assert "NYE" not in q["text"]
     # The partial confirmation's "Still to come" line carries the same NYE note.

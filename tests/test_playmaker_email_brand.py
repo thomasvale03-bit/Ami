@@ -13,7 +13,6 @@ from templates import html_emails
 LOGO = html_emails.PLAYMAKER_LOGO_URL
 MARQUEE = (
     "https://tickets.taogroup.com/e/marquee-nightclub-las-vegas-12-25-2026/tickets"
-    "?utm_source=promoter&utm_id=68d79ff587c84397b19f00330a1e6107"
 )
 
 

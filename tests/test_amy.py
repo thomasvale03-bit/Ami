@@ -248,7 +248,12 @@ class TaoSafetyTests(unittest.TestCase):
     def test_authorization_is_recorded(self):
         from config import rules
         self.assertIn("Jonathan Sidara", rules.TAO_AUTOMATION_AUTHORIZATION)
-        self.assertIn("utm_id=68d79ff587c84397b19f00330a1e6107", rules.TAO_PROMOTER_URL)
+        self.assertEqual(
+            rules.TAO_PROMOTER_URL,
+            "https://tickets.taogroup.com/promoter/659390be-4fe8-4e07-8eb6-367c0ad120d9",
+        )
+        self.assertNotIn("68d79ff5", rules.TAO_PROMOTER_URL)
+        self.assertNotIn("utm_id=", rules.TAO_PROMOTER_URL)
 
 
 class UncertainSubmissionTests(unittest.TestCase):
@@ -337,7 +342,7 @@ class LiveCatalogTests(unittest.TestCase):
 
     def test_builds_catalog_from_pass_links_and_cards(self):
         import tao_portal as t
-        q = "?utm_source=promoter&utm_id=68d79ff587c84397b19f00330a1e6107"
+        q = "?utm_source=promoter&utm_id=samplepromotertrackingid0001"
         links = [
             {"text": "Passes", "href": "https://tickets.taogroup.com/e/guest-list-omnia-las-vegas-10-27-2026/tickets" + q,
              "card": "Guest List - Alesso Tuesday, Oct 27, 2026 at 10:30 PM to Wednesday, Oct 28, 2026 "
