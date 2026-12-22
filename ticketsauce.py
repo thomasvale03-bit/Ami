@@ -21,12 +21,49 @@ log = logging.getLogger("amy.ticketsauce")
 ORG_PID = os.environ.get("TICKETSAUCE_PID", "61aa6d22-0a44-4f7b-9a62-5d970ad1213e")
 FEED_URL = "https://events.ticketsauce.com/events/events_by_organization/"
 
-# TicketSauce utm_id for the current TAO promoter account (6590a01b).
-# Public attribution tag from the master link, not a credential.
-PROMOTER_UTM_ID = "6590a01b23484488917953230ad120d9"
-PLAYMAKER_PROMOTER_UTM_ID = PROMOTER_UTM_ID
+# TicketSauce utm_id for the Posh / GuestlistGo paid-ticket account (659390be).
+# Public attribution tag, not a credential, and not the UUID in the path.
+# Leave unset until that account's tracking id is confirmed; override with
+# TAO_PROMOTER_UTM_ID in Railway.
+PROMOTER_UTM_ID = os.environ.get("TAO_PROMOTER_UTM_ID", "").strip()
+PLAYMAKER_PROMOTER_UTM_ID = "68d79ff587c84397b19f00330a1e6107"
+GUEST_LIST_UTM_ID = "6590a01b23484488917953230ad120d9"
 
 GUEST_LIST_PREFIX = "guest list"
+
+
+def tao_account(raw=None):
+    """'playmaker' or 'guestlistgo' for paid-ticket promoter attribution.
+
+    playmakerentertainment.com submission forms (source playmaker, or a
+    Gmail-parsed Playmaker notice with no source line) use the Playmaker
+    ticket account. Posh orders and guestlistgo.me sign-ups use the
+    GuestlistGo ticket account, including Playmaker-branded Posh jobs.
+    """
+    raw = raw or {}
+    try:
+        from worker_brand import job_brand
+        if job_brand(raw) == "guestlistgo":
+            return "guestlistgo"
+    except Exception:  # noqa: BLE001 - brand helper missing should not crash tagging
+        pass
+    try:
+        import posh
+        if posh.is_posh_order(raw):
+            return "guestlistgo"
+    except Exception:  # noqa: BLE001
+        pass
+    source = str(raw.get("source") or "").strip().lower()
+    if source in ("posh", "guestlistgo"):
+        return "guestlistgo"
+    blob = " ".join(str(raw.get(key) or "") for key in (
+        "originating_page", "submitted_from", "form_ref", "promoter")).lower()
+    if "guestlistgo" in blob.replace(" ", "") or "guestlistgo.me" in blob:
+        return "guestlistgo"
+    ref = str(raw.get("form_ref") or raw.get("ref") or "").strip().lower()
+    if ref.startswith("gg-"):
+        return "guestlistgo"
+    return "playmaker"
 
 
 def with_signup_source(guest, raw):
@@ -42,15 +79,39 @@ def with_signup_source(guest, raw):
 
 
 def promoter_master_url(raw=None):
-    """TAO promoter master link. Every sign-up source uses the same account."""
+    """TAO guest-list master link. Every sign-up source uses the same account."""
     from config import rules
     return rules.TAO_PROMOTER_URL
 
 
-def promoter_utm_id(raw=None):
-    """TicketSauce utm_id for TAO event and ticket links."""
+def ticket_master_url(raw=None):
+    """TAO paid-ticket master link for this sign-up's source."""
     from config import rules
-    return rules.TAO_PROMOTER_UTM_ID or PROMOTER_UTM_ID
+    if tao_account(raw) == "playmaker":
+        return rules.PLAYMAKER_TAO_PROMOTER_URL
+    return rules.GUESTLISTGO_TAO_TICKET_URL
+
+
+def promoter_utm_id(raw=None):
+    """TicketSauce utm_id for a guest-list pass link."""
+    from config import rules
+    return rules.TAO_PROMOTER_UTM_ID or GUEST_LIST_UTM_ID
+
+
+def ticket_utm_id(raw=None):
+    """TicketSauce utm_id for a paid ticket link, or '' when none is configured."""
+    if tao_account(raw) == "playmaker":
+        from config import rules
+        return rules.PLAYMAKER_TAO_PROMOTER_UTM_ID
+    return PROMOTER_UTM_ID
+
+
+def is_guest_list_pass_url(url):
+    """True for a TAO guest-list Pass URL (path contains guest-list)."""
+    if not url or "tickets.taogroup.com" not in url:
+        return False
+    from urllib.parse import urlparse
+    return "guest-list" in urlparse(url).path.lower()
 
 
 def _strip_promoter_tag(url):
@@ -74,11 +135,31 @@ def _strip_promoter_tag(url):
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(kept), parts.fragment))
 
 
-def promoter_link(url, raw=None):
-    """Tag a TAO event/ticket URL for this sign-up's promoter account.
+def _tag_url(url, utm):
+    url = _strip_promoter_tag(url)
+    if not utm or "utm_id=" in url:
+        return url
+    sep = "&" if "?" in url else "?"
+    return f"{url}{sep}utm_source=promoter&utm_id={utm}"
 
-    Master promoter URLs are replaced with the current master link.
-    Event links get utm_source=promoter&utm_id=... for that account.
+
+def guest_list_link(url, raw=None):
+    """Tag a TAO guest-list Pass URL with the current guest-list account."""
+    if not url:
+        return url
+    if "tickets.taogroup.com" not in url:
+        return url
+    if "/promoter/" in url:
+        return promoter_master_url(raw)
+    return _tag_url(url, promoter_utm_id(raw))
+
+
+def ticket_link(url, raw=None):
+    """Tag a TAO paid-ticket URL with this sign-up's ticket promoter account.
+
+    Master promoter URLs are replaced with the source-specific ticket master
+    (Playmaker keeps its utm query; GuestlistGo / Posh stays a clean path).
+    Event links get that account's utm_source=promoter&utm_id=... tag.
     Non-TAO ticket links are left alone.
     """
     if not url:
@@ -86,13 +167,19 @@ def promoter_link(url, raw=None):
     if "tickets.taogroup.com" not in url:
         return url
     if "/promoter/" in url:
-        return promoter_master_url(raw)
-    url = _strip_promoter_tag(url)
-    utm = promoter_utm_id(raw)
-    if not utm or "utm_id=" in url:
-        return url
-    sep = "&" if "?" in url else "?"
-    return f"{url}{sep}utm_source=promoter&utm_id={utm}"
+        return ticket_master_url(raw)
+    return _tag_url(url, ticket_utm_id(raw))
+
+
+def promoter_link(url, raw=None):
+    """Tag a TAO URL for guest-list credit or paid-ticket credit.
+
+    Guest-list Pass URLs use the current guest-list account. Paid ticket
+    URLs keep the previous source-specific ticket attribution.
+    """
+    if is_guest_list_pass_url(url):
+        return guest_list_link(url, raw)
+    return ticket_link(url, raw)
 
 
 def _fetch():

@@ -14,9 +14,8 @@ from tests.test_hold_email import TEAM
 DEC25_URL = (
     "https://tickets.taogroup.com/e/marquee-nightclub-las-vegas-12-25-2026/tickets"
 )
-PROMOTER_UTM = "utm_source=promoter&utm_id=6590a01b23484488917953230ad120d9"
-DEC25_TAGGED_URL = DEC25_URL + "?" + PROMOTER_UTM
-OLD_PROMOTER_IDS = ("68d79ff5", "659390be", "68d79ff587c84397b19f00330a1e6107")
+PLAYMAKER_UTM = "utm_source=promoter&utm_id=68d79ff587c84397b19f00330a1e6107"
+DEC25_PLAYMAKER_URL = DEC25_URL + "?" + PLAYMAKER_UTM
 
 DEC31_TICKETS = [
     ("OMNIA Nightclub",
@@ -75,8 +74,10 @@ def test_tickets_only_email_is_warm_and_branded():
     assert p["subject"] == "Your December 25 guest list request - tickets at Marquee Nightclub"
     assert "guest list isn't available" in p["text"]
     assert "Marquee Nightclub has tickets for sale" in p["text"]
-    assert DEC25_TAGGED_URL in p["text"]
-    assert DEC25_TAGGED_URL in p["html"] or DEC25_TAGGED_URL.replace("&", "&amp;") in p["html"]
+    assert DEC25_PLAYMAKER_URL in p["text"]
+    assert DEC25_PLAYMAKER_URL in p["html"] or DEC25_PLAYMAKER_URL.replace("&", "&amp;") in p["html"]
+    assert "68d79ff5" in p["text"] and "68d79ff5" in p["html"]
+    assert "6590a01b" not in p["text"] and "6590a01b" not in p["html"]
     assert "Playmaker Entertainment" in p["text"]
     assert "skip" not in p["text"].lower() and "skip" not in p["html"].lower()
     assert "702" not in p["text"] and "$" not in p["text"]
@@ -84,16 +85,15 @@ def test_tickets_only_email_is_warm_and_branded():
     assert q["from"] == "confirmations@guestlistgo.me" and "bcc" not in q and "cc" not in q
     assert "playmaker" not in (q["text"] + q["html"]).lower()
     assert "GuestlistGo" in q["text"]
-    assert DEC25_TAGGED_URL in q["text"]
+    assert DEC25_URL in q["text"]
+    assert "68d79ff5" not in q["text"] and "68d79ff5" not in q["html"]
+    assert "6590a01b" not in q["text"] and "6590a01b" not in q["html"]
     assert q["subject"] == p["subject"]  # stable dedupe key, independent of brand
     posh = worker_emails.tickets_only_email(
         {"source": "Posh", "posh": {"order_number": "77"}}, req, items)
-    assert DEC25_TAGGED_URL in posh["text"]
-    for mail in (p, q, posh):
-        blob = mail["text"] + mail["html"]
-        assert "6590a01b23484488917953230ad120d9" in blob
-        for old in OLD_PROMOTER_IDS:
-            assert old not in blob
+    assert DEC25_URL in posh["text"]
+    assert "68d79ff5" not in posh["text"]
+    assert "6590a01b" not in posh["text"]
 
 
 def test_completion_accepts_dec25_tickets_only_without_bookings():
@@ -286,16 +286,11 @@ def test_nye_tickets_only_email_lists_every_venue_link():
     assert "book your spot" in p["text"]
     assert "use one of these links to get your tickets" in p["text"]
     for label, url in DEC31_TICKETS:
-        tagged = url + ("&" if "?" in url else "?") + PROMOTER_UTM if "tickets.taogroup.com" in url else url
+        tagged = url + ("&" if "?" in url else "?") + PLAYMAKER_UTM if "tickets.taogroup.com" in url else url
         assert label in p["text"] and tagged in p["text"]
         assert label in p["html"]
         assert tagged in p["html"] or tagged.replace("&", "&amp;") in p["html"]
-        if "tickets.taogroup.com" not in url:
-            assert PROMOTER_UTM not in url
-    blob = p["text"] + p["html"]
-    assert "6590a01b23484488917953230ad120d9" in blob
-    for old in OLD_PROMOTER_IDS:
-        assert old not in blob
+    assert "6590a01b" not in p["text"] and "6590a01b" not in p["html"]
     assert "Calvin Harris at XS Nightclub" in p["text"]
     assert "tickets at" not in p["subject"].lower()
     assert "Playmaker Entertainment" in p["text"]
@@ -305,21 +300,15 @@ def test_nye_tickets_only_email_lists_every_venue_link():
     assert q["from"] == "confirmations@guestlistgo.me" and "bcc" not in q and "cc" not in q
     # One official ticket URL path contains "playmaker"; branding in the
     # rest of the email must not.
-    tagged_urls = [
-        (url + ("&" if "?" in url else "?") + PROMOTER_UTM) if "tickets.taogroup.com" in url else url
-        for url in DEC31_URLS
-    ]
     scrubbed = q["text"] + q["html"]
-    for url in tagged_urls:
+    for url in DEC31_URLS:
         assert url in q["text"]
         scrubbed = scrubbed.replace(url, "").replace(url.replace("&", "&amp;"), "")
     assert "playmaker" not in scrubbed.lower()
     assert "GuestlistGo" in q["text"]
     assert q["subject"] == p["subject"]
-    qblob = q["text"] + q["html"]
-    assert "6590a01b23484488917953230ad120d9" in qblob
-    for old in OLD_PROMOTER_IDS:
-        assert old not in qblob
+    assert "68d79ff5" not in q["text"] and "68d79ff5" not in q["html"]
+    assert "6590a01b" not in q["text"] and "6590a01b" not in q["html"]
 
 
 def test_mixed_dec25_and_nye_email_includes_both_links():
@@ -331,10 +320,11 @@ def test_mixed_dec25_and_nye_email_includes_both_links():
     ]
     p = worker_emails.tickets_only_email({}, req, items)
     assert p["subject"] == "Your guest list request - tickets"
-    assert DEC25_TAGGED_URL in p["text"]
+    assert DEC25_PLAYMAKER_URL in p["text"]
     for _label, url in DEC31_TICKETS:
-        tagged = url + ("&" if "?" in url else "?") + PROMOTER_UTM if "tickets.taogroup.com" in url else url
+        tagged = url + ("&" if "?" in url else "?") + PLAYMAKER_UTM if "tickets.taogroup.com" in url else url
         assert tagged in p["text"]
+    assert "6590a01b" not in p["text"]
     assert "Marquee Nightclub has tickets for sale" in p["text"]
     assert "guest list isn't available" in p["text"]
     assert "book your spot" in p["text"]
