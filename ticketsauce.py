@@ -21,19 +21,51 @@ log = logging.getLogger("amy.ticketsauce")
 ORG_PID = os.environ.get("TICKETSAUCE_PID", "61aa6d22-0a44-4f7b-9a62-5d970ad1213e")
 FEED_URL = "https://events.ticketsauce.com/events/events_by_organization/"
 
-# Playmaker's promoter tracking tag — appended to sign-up links so every
-# sign-up credits Playmaker (utm_source=promoter&utm_id=<id>). It's a public
-# attribution tag (it rides every promoter link), not a credential. Override
-# with TAO_PROMOTER_UTM_ID in Railway if the id ever changes.
-PROMOTER_UTM_ID = os.environ.get("TAO_PROMOTER_UTM_ID", "68d79ff587c84397b19f00330a1e6107")
+# TicketSauce utm_id for Playmaker's current promoter account. This is a
+# public attribution tag, not a credential, and it is not the same value as
+# the UUID in TAO_PROMOTER_URL. Leave unset until the live promoter page's
+# tracking id is confirmed; override with TAO_PROMOTER_UTM_ID in Railway.
+PROMOTER_UTM_ID = os.environ.get("TAO_PROMOTER_UTM_ID", "").strip()
+# Retired Playmaker tracking id from the previous promoter master link.
+OLD_PROMOTER_UTM_IDS = frozenset({"68d79ff587c84397b19f00330a1e6107"})
 
 GUEST_LIST_PREFIX = "guest list"
 
 
+def _strip_retired_promoter_tag(url):
+    """Drop the previous Playmaker utm_id so old links cannot keep crediting it."""
+    if not url or not any(old in url for old in OLD_PROMOTER_UTM_IDS):
+        return url
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+    parts = urlsplit(url)
+    kept = []
+    for key, value in parse_qsl(parts.query, keep_blank_values=True):
+        if key == "utm_id" and value in OLD_PROMOTER_UTM_IDS:
+            continue
+        if key == "utm_source" and value == "promoter":
+            continue
+        kept.append((key, value))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(kept), parts.fragment))
+
+
 def promoter_link(url):
-    """Append Playmaker's promoter tracking tag to a sign-up URL so the sign-up
-    credits Playmaker. Leaves the URL alone if it's empty or already tagged."""
-    if not url or not PROMOTER_UTM_ID or "utm_id=" in url:
+    """Tag a TAO event/ticket URL with Playmaker's promoter tracking id.
+
+    The master promoter page attributes by its path UUID, so that URL is
+    returned clean. Retired utm_id values are stripped. A current
+    PROMOTER_UTM_ID is appended only to tickets.taogroup.com event links
+    that are not already tagged.
+    """
+    if not url:
+        return url
+    url = _strip_retired_promoter_tag(url)
+    if "tickets.taogroup.com" not in url:
+        return url
+    if "/promoter/" in url:
+        from urllib.parse import urlsplit, urlunsplit
+        parts = urlsplit(url)
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, "", parts.fragment))
+    if not PROMOTER_UTM_ID or "utm_id=" in url:
         return url
     sep = "&" if "?" in url else "?"
     return f"{url}{sep}utm_source=promoter&utm_id={PROMOTER_UTM_ID}"

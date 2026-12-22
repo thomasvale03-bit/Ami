@@ -13,25 +13,19 @@ from tests.test_hold_email import TEAM
 
 DEC25_URL = (
     "https://tickets.taogroup.com/e/marquee-nightclub-las-vegas-12-25-2026/tickets"
-    "?utm_source=promoter&utm_id=68d79ff587c84397b19f00330a1e6107"
 )
 
 DEC31_TICKETS = [
     ("OMNIA Nightclub",
-     "https://tickets.taogroup.com/e/omnia-las-vegas-12-31-2026/tickets"
-     "?utm_source=promoter&utm_id=68d79ff587c84397b19f00330a1e6107"),
+     "https://tickets.taogroup.com/e/omnia-las-vegas-12-31-2026/tickets"),
     ("Hakkasan Nightclub",
-     "https://tickets.taogroup.com/e/hakkasan-nightclub-las-vegas-12-31-2026/tickets"
-     "?utm_source=promoter&utm_id=68d79ff587c84397b19f00330a1e6107"),
+     "https://tickets.taogroup.com/e/hakkasan-nightclub-las-vegas-12-31-2026/tickets"),
     ("Marquee Nightclub",
-     "https://tickets.taogroup.com/e/marquee-nightclub-las-vegas-12-31-2026/tickets"
-     "?utm_source=promoter&utm_id=68d79ff587c84397b19f00330a1e6107"),
+     "https://tickets.taogroup.com/e/marquee-nightclub-las-vegas-12-31-2026/tickets"),
     ("TAO Nightclub",
-     "https://tickets.taogroup.com/e/tao-nightclub-las-vegas-12-31-2026/tickets"
-     "?utm_source=promoter&utm_id=68d79ff587c84397b19f00330a1e6107"),
+     "https://tickets.taogroup.com/e/tao-nightclub-las-vegas-12-31-2026/tickets"),
     ("OMNIA Dayclub",
-     "https://tickets.taogroup.com/e/omnia-dayclub-las-vegas-12-31-2026/tickets"
-     "?utm_source=promoter&utm_id=68d79ff587c84397b19f00330a1e6107"),
+     "https://tickets.taogroup.com/e/omnia-dayclub-las-vegas-12-31-2026/tickets"),
     ("Calvin Harris at XS Nightclub",
      "https://booketing.com/microsite/playmaker/event/719/1115/calvin-harris"
      "?eventcode=EVE111500020261231"),
@@ -79,7 +73,8 @@ def test_tickets_only_email_is_warm_and_branded():
     assert "guest list isn't available" in p["text"]
     assert "Marquee Nightclub has tickets for sale" in p["text"]
     assert DEC25_URL in p["text"]
-    assert "utm_source=promoter&amp;utm_id=68d79ff587c84397b19f00330a1e6107" in p["html"]
+    assert DEC25_URL in p["html"]
+    assert "68d79ff5" not in p["text"] and "68d79ff5" not in p["html"]
     assert "Playmaker Entertainment" in p["text"]
     assert "skip" not in p["text"].lower() and "skip" not in p["html"].lower()
     assert "702" not in p["text"] and "$" not in p["text"]
@@ -178,7 +173,6 @@ def test_second_pickup_does_not_resend_tickets_email(tmp_path):
 
 DEC26_OMNIA_URL = (
     "https://tickets.taogroup.com/e/omnia-las-vegas-12-26-2026/tickets"
-    "?utm_source=promoter&utm_id=68d79ff587c84397b19f00330a1e6107"
 )
 
 

@@ -571,11 +571,11 @@ DAYLIFE_AUTO_VENUES_PAUSED_IN_OFFSEASON = {
     "TAO Beach Dayclub", "Liquid Pool Lounge", "Palm Tree Beach Club"
 }
 
-# Exact promoter link named in the TAO authorization (section 5). Keep the
-# utm_* parameters: they attribute bookings to Playmaker.
+# Playmaker's TAO Group Hospitality promoter master link (Tom, Dec 22 2026).
+# The path UUID attributes visits. TicketSauce's separate utm_id, when known,
+# is applied to event/ticket URLs by ticketsauce.promoter_link().
 TAO_PROMOTER_URL = (
-    "https://tickets.taogroup.com/promoter/68d79ff5-3d04-4198-83d7-00330a1e6107"
-    "?utm_source=promoter&utm_id=68d79ff587c84397b19f00330a1e6107"
+    "https://tickets.taogroup.com/promoter/659390be-4fe8-4e07-8eb6-367c0ad120d9"
 )
 
 # Written provider authorization for automated $0 Guest List registrations.
@@ -728,6 +728,7 @@ def date_tickets_only_map():
     """
     from pathlib import Path
     import json
+    import ticketsauce
     path = Path(__file__).resolve().parent.parent / "data" / "date_tickets_only.json"
     try:
         data = json.loads(path.read_text())
@@ -753,6 +754,7 @@ def date_tickets_only_map():
                 t_url = str(t.get("url") or "").strip()
                 if not t_url.startswith("https://"):
                     continue
+                t_url = ticketsauce.promoter_link(t_url)
                 venue_raw = str(t.get("venue") or "").strip()
                 venue = normalize_venue_name(venue_raw) if venue_raw else ""
                 label = str(t.get("label") or "").strip() or venue or venue_raw
@@ -762,6 +764,8 @@ def date_tickets_only_map():
                 parsed.append(item)
         name = normalize_venue_name(spec.get("venue")) if spec.get("venue") else ""
         url = str(spec.get("url") or "").strip()
+        if url:
+            url = ticketsauce.promoter_link(url)
         key = str(day)[:10]
         applies = []
         for v in (spec.get("requested_venues") or []):

@@ -1280,9 +1280,8 @@ def is_nye(iso):
 
 
 def nye_ticket_url():
-    """Promoter-tracked TAO link (utm_source=promoter&utm_id=...)."""
-    import ticketsauce
-    return ticketsauce.promoter_link(rules.TAO_PROMOTER_URL)
+    """Playmaker's TAO promoter master link."""
+    return rules.TAO_PROMOTER_URL
 
 
 def nye_note(nights):
