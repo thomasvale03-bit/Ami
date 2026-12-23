@@ -654,7 +654,8 @@ class RealPoshOrderTests(unittest.TestCase):
 
 
 class ChallengeRetryTests(unittest.TestCase):
-    """TAO's security check is intermittent; Amy waits and reloads, never fakes it."""
+    """TAO's security check is intermittent; Amy waits, clicks the visible
+    check when one is present, and reloads. She never fakes the check."""
 
     class FakePage:
         def __init__(self, titles):

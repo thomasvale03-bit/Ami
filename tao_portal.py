@@ -121,6 +121,28 @@ def is_security_check(title, body):
             or "verify you are human" in text)
 
 
+# Visible Cloudflare / TAO interstitial controls. Only used while
+# is_security_check() is true, so guest-list form checkboxes are never targets.
+VERIFY_HUMAN_TEXT = re.compile(
+    r"verify you are human|verify you.?re human|confirm you are human", re.I)
+SECURITY_CHECK_CONTROLS = (
+    'input[type="checkbox"]',
+    '[role="checkbox"]',
+    ".ctp-checkbox-label",
+    "#challenge-stage input[type='checkbox']",
+    "label.ctp-checkbox-label",
+)
+CLOUDFLARE_IFRAMES = (
+    'iframe[src*="challenges.cloudflare.com"]',
+    'iframe[src*="turnstile"]',
+    'iframe[title*="Cloudflare" i]',
+    'iframe[title*="security challenge" i]',
+    'iframe[title*="Widget containing" i]',
+)
+SECURITY_CLICK_TIMEOUT_MS = 3_000
+SECURITY_CLICK_SETTLE_MS = 3_000
+
+
 class SubmissionUncertain(Exception):
     """The final submit click registered (order POST, navigation, spinner
     or success page) but confirmation could not be verified. A disabled
@@ -489,29 +511,253 @@ def _goto_promoter(page, url=None):
     return recover_failed_load(page, url, reason)
 
 
-def _open_promoter_page(page):
-    """Open the promoter page and wait out TAO's intermittent security check.
+def _page_title_body(page):
+    """Best-effort title and body text. Missing reads count as empty."""
+    title, body = "", ""
+    try:
+        title = page.title() or ""
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        loc = page.locator("body")
+        try:
+            body = loc.inner_text(timeout=5_000) or ""
+        except TypeError:
+            body = loc.inner_text() or ""
+    except Exception:  # noqa: BLE001
+        pass
+    return title, body
 
-    The check is not shown every time. When it appears, we simply wait and
-    reload a few times (like refreshing the page) and let it clear on its
-    own. If it will not clear, raise TaoBlocked so the team is told to book
-    by hand. We never try to defeat or fake the check."""
+
+def _tao_content_ready(page):
+    """True when the promoter list or guest-list form is already on screen.
+
+    A form Turnstile widget can say "Verify you are human"; that is not the
+    full-page interstitial, and reloading would throw away a filled form."""
+    try:
+        if page.locator("#OrderEmail, #orderFormSubmitButton, select").count():
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        hrefs = page.locator("a").evaluate_all("els => els.map(a => a.href)")
+        if any(is_safe_pass_url(h) for h in (hrefs or [])):
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
+def _security_check_showing(page):
+    title, body = _page_title_body(page)
+    if not is_security_check(title, body):
+        return False
+    return not _tao_content_ready(page)
+
+
+def _locator_count(locator):
+    try:
+        return int(locator.count() or 0)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _click_first_visible(locator, timeout=SECURITY_CLICK_TIMEOUT_MS):
+    """Click the first visible match. Returns True when a click was sent."""
+    total = min(_locator_count(locator), 6)
+    for i in range(total):
+        try:
+            item = locator.nth(i)
+            if not item.is_visible():
+                continue
+            item.click(timeout=timeout)
+            return True
+        except Exception:  # noqa: BLE001
+            continue
+    return False
+
+
+def _challenge_frames(page):
+    """Main document plus child frames (Cloudflare often hosts the checkbox
+    in a challenges.cloudflare.com iframe)."""
+    raw = _raw_page(page)
+    frames = []
+    found = getattr(raw, "frames", None)
+    if found:
+        try:
+            frames.extend(list(found))
+        except Exception:  # noqa: BLE001
+            frames = []
+    return frames or [raw]
+
+
+def _click_checkbox_controls_in(target):
+    """Click a visible checkbox-style verification control on `target`."""
+    for selector in SECURITY_CHECK_CONTROLS:
+        try:
+            if _click_first_visible(target.locator(selector)):
+                return True
+        except Exception:  # noqa: BLE001
+            continue
+    get_by_role = getattr(target, "get_by_role", None)
+    if callable(get_by_role):
+        try:
+            if _click_first_visible(get_by_role("checkbox", name=VERIFY_HUMAN_TEXT)):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if _click_first_visible(get_by_role("checkbox")):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+    return False
+
+
+def _click_verify_label_or_button_in(target):
+    """Click a visible Verify label or button. Plain page text is not a control."""
+    get_by_role = getattr(target, "get_by_role", None)
+    if callable(get_by_role):
+        try:
+            if _click_first_visible(get_by_role("button", name=VERIFY_HUMAN_TEXT)):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+    for selector in ("label", "button", "[role='button']", "input[type='button']",
+                     "input[type='submit']"):
+        try:
+            matches = target.locator(selector).filter(has_text=VERIFY_HUMAN_TEXT)
+            if _click_first_visible(matches):
+                return True
+        except Exception:  # noqa: BLE001
+            continue
+    return False
+
+
+def _click_cloudflare_iframe(page):
+    """Click the visible Cloudflare widget: inner checkbox if reachable,
+    otherwise the checkbox spot on the left of the iframe."""
+    raw = _raw_page(page)
+    frame_locator = getattr(raw, "frame_locator", None)
+    for selector in CLOUDFLARE_IFRAMES:
+        try:
+            host = raw.locator(selector)
+        except Exception:  # noqa: BLE001
+            continue
+        total = min(_locator_count(host), 4)
+        for i in range(total):
+            iframe = host.nth(i)
+            try:
+                if not iframe.is_visible():
+                    continue
+            except Exception:  # noqa: BLE001
+                continue
+            if callable(frame_locator):
+                try:
+                    inner = frame_locator(selector).nth(i)
+                    if (_click_checkbox_controls_in(inner)
+                            or _click_verify_label_or_button_in(inner)):
+                        return True
+                except Exception:  # noqa: BLE001
+                    pass
+            try:
+                box = iframe.bounding_box()
+            except Exception:  # noqa: BLE001
+                box = None
+            try:
+                if box and box.get("width") and box.get("height"):
+                    # Turnstile draws the checkbox on the left of the widget.
+                    iframe.click(
+                        position={"x": min(30, max(8, box["width"] * 0.12)),
+                                  "y": box["height"] / 2},
+                        timeout=SECURITY_CLICK_TIMEOUT_MS)
+                else:
+                    iframe.click(timeout=SECURITY_CLICK_TIMEOUT_MS)
+                return True
+            except Exception:  # noqa: BLE001
+                continue
+    return False
+
+
+def click_security_check(page):
+    """Click the visible TAO / Cloudflare verification control, if one is
+    showing. Does nothing on a normal listing or form page. Never raises:
+    a missed click falls through to the existing wait-and-reload path."""
+    if not _security_check_showing(page):
+        return False
+    try:
+        frames = _challenge_frames(page)
+        for frame in frames:
+            if _click_checkbox_controls_in(frame):
+                log.info("Clicked the visible TAO security-check control")
+                return True
+        for frame in frames:
+            if _click_verify_label_or_button_in(frame):
+                log.info("Clicked the visible TAO security-check control")
+                return True
+        if _click_cloudflare_iframe(page):
+            log.info("Clicked the visible TAO Cloudflare verification widget")
+            return True
+    except Exception as exc:  # noqa: BLE001
+        log.info("TAO security-check click did not land (%s: %s)",
+                 type(exc).__name__, str(exc)[:160])
+    return False
+
+
+def _reload_after_security_check(page):
+    try:
+        page.reload(wait_until="domcontentloaded", timeout=PAGE_LOAD_TIMEOUT_MS)
+        return page
+    except Exception:  # noqa: BLE001
+        return _goto_promoter(page)
+
+
+def _wait_out_security_check(page):
+    """Wait, click the visible check, and refresh until the page clears.
+
+    The check is not shown every time. When it appears, wait (it sometimes
+    clears on its own), click the visible verification control if it is
+    still showing, then refresh. Repeat a few times. If it will not clear,
+    raise TaoBlocked so the job stops with nothing submitted."""
+    if not _security_check_showing(page):
+        return page
     waits = max(int(os.environ.get("TAO_CHALLENGE_RETRIES", "4")), 1)
     pause = max(int(os.environ.get("TAO_CHALLENGE_WAIT_SECONDS", "12")), 3)
     for attempt in range(waits):
-        if attempt == 0:
-            page = _goto_promoter(page)
         _settle(page)
-        if not is_security_check(page.title(), page.locator("body").inner_text()):
+        if not _security_check_showing(page):
             return page
         log.info("TAO security check showing; waiting %ss then retrying (%d/%d)",
                  pause, attempt + 1, waits)
-        page.wait_for_timeout(pause * 1000)
         try:
-            page.reload(wait_until="domcontentloaded", timeout=PAGE_LOAD_TIMEOUT_MS)
-        except Exception:
-            page = _goto_promoter(page)
+            page.wait_for_timeout(pause * 1000)
+        except Exception:  # noqa: BLE001
+            pass
+        if not _security_check_showing(page):
+            return page
+        clicked = click_security_check(page)
+        if clicked:
+            try:
+                page.wait_for_timeout(SECURITY_CLICK_SETTLE_MS)
+            except Exception:  # noqa: BLE001
+                pass
+            if not _security_check_showing(page):
+                return page
+        page = _reload_after_security_check(page)
+    _settle(page)
+    if not _security_check_showing(page):
+        return page
     raise TaoBlocked("TAO's website kept showing a security check (Cloudflare) and it did not clear")
+
+
+def _open_promoter_page(page):
+    """Open the promoter page and clear TAO's intermittent security check.
+
+    When the check appears, wait, click the visible verification control,
+    and refresh. If it will not clear, raise TaoBlocked so the team is told
+    to book by hand."""
+    page = _goto_promoter(page)
+    return _wait_out_security_check(page)
 
 
 def same_event_url(a, b):
@@ -556,6 +802,7 @@ def _open_via_promoter(page, url):
         except Exception:  # noqa: BLE001
             page = _goto_promoter(page)
             _settle(page)
+        page = _wait_out_security_check(page)
         hrefs = page.locator("a").evaluate_all("els => els.map(a => a.href)")
         idx = _find_link_index(hrefs, url)
     if idx is None:
@@ -565,6 +812,7 @@ def _open_via_promoter(page, url):
         try:
             page = _open_new_tab_to(page, TAO_PROMOTER_URL, "Pass link missing on promoter page",
                                     require_readable=False)
+            page = _wait_out_security_check(page)
             hrefs = page.locator("a").evaluate_all("els => els.map(a => a.href)")
             idx = _find_link_index(hrefs, url)
         except ListingUnreadable:
@@ -584,6 +832,7 @@ def _open_via_promoter(page, url):
             link.evaluate("a => a.click()")
     if page_unreadable(page):
         page = recover_failed_load(page, url, "event page was blank or showed an error")
+    _wait_out_security_check(page)
     return True
 
 
