@@ -1,25 +1,6 @@
 {
-  "week_start": "2026-12-15",
-  "enabled": true,
-  "lineup_flyer": "261215_LIV_weekend-lineup.jpg",
-  "events": [
-    {
-      "venue": "LIV",
-      "date": "2026-12-18",
-      "weekday": "Fri",
-      "event": "Four Color Zack",
-      "rules": "Ladies and guys comp with open bar, list until 2:00 AM.",
-      "flyer": "261218_LIV_Four-Color-Zack.jpg"
-    },
-    {
-      "venue": "LIV",
-      "date": "2026-12-19",
-      "weekday": "Sat",
-      "event": "Sam Feldt",
-      "rules": "Ladies and guys comp with open bar, list until 2:00 AM."
-    }
-  ],
-  "notes": [
-    "ZOUK is closed this week and next, reopening NYE Thursday 12/31."
-  ]
+  "week_start": "2026-12-22",
+  "enabled": false,
+  "events": [],
+  "notes": []
 }

@@ -1,73 +1,57 @@
 {
-  "week_start": "2026-12-15",
-  "note": "Verified Dec 16 from TAO ALL VENUE WEEKLY ASSETS Dropbox (Dec 16-22 weekly lineup + daily flyers). No separate Daylife lineup this week; dayclub tile is the Marquee Dayclub Dome block. OMNIA Tue Dec 22 Mikey Francis is next week and left out. Picks are removed automatically.",
+  "week_start": "2026-12-22",
+  "note": "Verified Dec 23 from TAO ALL VENUE WEEKLY ASSETS Dropbox (December 23 - December 29 folder: weekly Nightlife + Hip-Hop lineups and daily flyers). Marquee Mon Dec 28 uses the dated daily flyer (DJ Five); the weekly lineups print DJ Konflikt for that night. OMNIA Tue Dec 29 Luis Torres is next week and left out. No separate Daylife lineup this week; dayclub tile is the Marquee Dayclub Dome Week 4 block. Picks are removed automatically.",
   "nights": [
     {
-      "date": "2026-12-16",
+      "date": "2026-12-23",
       "events": [
         [
           "Hakkasan",
-          "R&Bae Wednesdays w/ DJ Franzen"
+          "R&Bae Wednesdays Christmas Edition w/ DJ Franzen"
         ],
         [
           "Marquee",
-          "lowKEY: Escobar"
+          "lowKEY: DMTRI"
         ]
       ]
     },
     {
-      "date": "2026-12-17",
+      "date": "2026-12-24",
       "events": [
         [
           "TAO",
-          "Worship Thursdays: Mike Attack"
-        ],
-        [
-          "Hakkasan",
-          "Dre Sinatra"
+          "Worship Thursdays: CLA"
         ]
       ]
     },
     {
-      "date": "2026-12-18",
+      "date": "2026-12-25",
       "events": [
-        [
-          "TAO",
-          "Buza"
-        ],
-        [
-          "Hakkasan",
-          "E-Rock"
-        ],
         [
           "Marquee",
-          "Lema"
-        ],
-        [
-          "Marquee Dayclub Dome",
-          "Kuta & Keon"
+          "25th Annual Las Vegas Parties (LVP Party)"
         ]
       ]
     },
     {
-      "date": "2026-12-19",
+      "date": "2026-12-26",
       "events": [
         [
-          "TAO",
-          "Shift"
+          "OMNIA",
+          "LVP Party 2026"
         ],
         [
-          "Hakkasan",
-          "Nitrane"
+          "TAO",
+          "The Night Goes On: Greg Lopez"
         ],
         [
           "Marquee Dayclub Dome",
-          "Vice"
+          "Mike Attack"
         ]
       ]
     },
     {
-      "date": "2026-12-20",
+      "date": "2026-12-27",
       "events": [
         [
           "OMNIA",
@@ -79,16 +63,16 @@
         ],
         [
           "Marquee Dayclub Dome",
-          "Poolside Sundays: DJ Crespo"
+          "Poolside Sundays: Jerzy"
         ]
       ]
     },
     {
-      "date": "2026-12-21",
+      "date": "2026-12-28",
       "events": [
         [
           "Marquee",
-          "Marquee Mondays: Al Tamar"
+          "Marquee Mondays: DJ Five"
         ]
       ]
     }

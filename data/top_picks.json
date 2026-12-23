@@ -1,19 +1,19 @@
 {
-  "week_start": "2026-12-15",
+  "week_start": "2026-12-22",
   "picks": [
     {
-      "date": "2026-12-18",
-      "venue": "OMNIA Nightclub",
-      "artist": "Steve Aoki"
-    },
-    {
-      "date": "2026-12-19",
-      "venue": "OMNIA Nightclub",
-      "artist": "Illenium"
-    },
-    {
-      "date": "2026-12-19",
+      "date": "2026-12-25",
       "venue": "Marquee Nightclub",
+      "artist": "Sasy"
+    },
+    {
+      "date": "2026-12-26",
+      "venue": "OMNIA Nightclub",
+      "artist": "Mashbit & Sijal"
+    },
+    {
+      "date": "2026-12-26",
+      "venue": "Hakkasan Nightclub",
       "artist": "Mike Attack"
     }
   ]
