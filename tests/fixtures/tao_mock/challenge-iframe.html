@@ -1,0 +1,21 @@
+<!doctype html>
+<html>
+<head><title>Just a moment...</title></head>
+<body>
+  <h1>Just a moment...</h1>
+  <p>Verify you are human</p>
+  <iframe title="Widget containing a Cloudflare security challenge"
+          src="challenge-iframe-inner.html"
+          width="300" height="65"></iframe>
+  <script>
+    const KEY = "tao-check-clicked";
+    window.addEventListener("message", (event) => {
+      if (event.data === "tao-check-clicked") sessionStorage.setItem(KEY, "1");
+    });
+    if (sessionStorage.getItem(KEY) === "1") {
+      document.title = "TAO Group Hospitality";
+      document.body.innerHTML = "<h1>TAO Group Hospitality</h1><p>Marquee Nightclub Passes</p>";
+    }
+  </script>
+</body>
+</html>

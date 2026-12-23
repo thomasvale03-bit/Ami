@@ -39,7 +39,7 @@ service's authenticated HTTPS API (`/queue/*`, `/send-branded`).
    * already booked (worker ledger or server `progress`) -> reuse, never resubmit;
    * ledger says `submitting` with no order -> **uncertain**, never resubmitted;
    * not on TAO's live feed yet -> `retry` (next hour, max 3, then manual);
-   * Cloudflare check not cleared after ~5 min of waiting (15 x 20 s reloads) -> manual;
+   * Cloudflare check not cleared after ~5 min of waiting, clicking the visible check, and reloading (15 x 20 s) -> manual;
    * list closed / not free / quantity missing -> manual;
    * fills the form through Playmaker's promoter link (`tao_portal`), writes
      `submitting` to the ledger, clicks Submit once, reads the order ID from
@@ -124,8 +124,11 @@ enqueue directly. No new Gmail code was needed.
 | Plain `google-chrome --remote-debugging-port` (copied OR fresh profile) in a private Xvfb, attached via `connect_over_cdp` | check clears by itself in ~5 s; promoter page, form, all fields found |
 
 So the fix is `AMY_BROWSER_LAUNCH=plain` (browser_host.py): Chrome started
-normally, no Playwright automation flags. Nothing clicks or solves the check.
-Untested from Railway's datacenter IPs.
+normally, no Playwright automation flags. When the "Just a moment..." /
+"Verify you are human" check is showing, the worker clicks the visible
+verification control and refreshes, then continues if the page clears.
+If it still does not clear, the job stops as TaoBlocked / manual with
+nothing submitted. Untested from Railway's datacenter IPs.
 
 ## Running on the Grok Bot box (recommended first)
 `tools/run_worker_box.sh start|stop|status|ensure`
