@@ -997,8 +997,8 @@ def concierge_handoff(service, message_id, raw, dry_run):
         dayclub = next((dv for dv in dayclub_candidates(request) if (dv, d) in catalog), None) if live else None
         # Direct sign-up links for the chosen venue(s), for AMYI's job. Only
         # present when live on the feed.
-        signup_url = ticketsauce.promoter_link((catalog.get((chosen, d)) or {}).get("url"), raw)
-        dayclub_url = ticketsauce.promoter_link((catalog.get((dayclub, d)) or {}).get("url"), raw) if dayclub else None
+        signup_url = ticketsauce.guest_list_link((catalog.get((chosen, d)) or {}).get("url"), raw)
+        dayclub_url = ticketsauce.guest_list_link((catalog.get((dayclub, d)) or {}).get("url"), raw) if dayclub else None
         nights.append({"date": d.isoformat(), "venue": chosen,
                        "backups": [v for v in opts if v != chosen][:3],
                        "dayclub": dayclub, "rerouted_from": rerouted_from,
@@ -1183,7 +1183,7 @@ def send_signup_links(service, message_id, raw, dry_run):
         for venue in options:
             entry = catalog.get((venue, d))
             if entry:
-                chosen, url = venue, entry["url"]
+                chosen, url = venue, ticketsauce.guest_list_link(entry["url"], raw)
                 break
         nights.append({"date": d.isoformat(), "venue": chosen or (options[0] if options else None),
                        "url": url, "options": options})

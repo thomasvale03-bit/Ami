@@ -210,7 +210,7 @@ def using_promoter_url(url):
 
 @contextmanager
 def using_signup(raw):
-    """Book through the TAO master link that matches this sign-up's source."""
+    """Book through the current TAO promoter master link."""
     import ticketsauce
     with using_promoter_url(ticketsauce.promoter_master_url(raw)):
         yield current_promoter_url()

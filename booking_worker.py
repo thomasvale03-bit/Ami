@@ -2329,11 +2329,10 @@ def probe():
     list the fields found. Fills nothing and never clicks submit."""
     import re
     import tao_portal
-    from config.rules import PLAYMAKER_TAO_PROMOTER_URL, TAO_PROMOTER_URL
+    from config.rules import TAO_PROMOTER_URL
     from playwright.sync_api import sync_playwright
     report = {"outbound_proxy": bool(tao_portal.browser_proxy()),
-              "promoter_url": TAO_PROMOTER_URL,
-              "playmaker_promoter_url": PLAYMAKER_TAO_PROMOTER_URL}
+              "promoter_url": TAO_PROMOTER_URL}
     started = time.time()
     with sync_playwright() as p:
         closable, page = tao_portal._browser_page(p)

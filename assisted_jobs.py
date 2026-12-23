@@ -41,7 +41,7 @@ def make_job(url, guest, venue=None, date=None, event=None, ref=None, notes=None
     import ticketsauce
     job = {
         "v": JOB_VERSION,
-        "url": ticketsauce.promoter_link(url, guest),
+        "url": ticketsauce.guest_list_link(url, guest),
         "first_name": guest.get("first_name", ""),
         "last_name": guest.get("last_name", ""),
         "email": guest.get("email", ""),

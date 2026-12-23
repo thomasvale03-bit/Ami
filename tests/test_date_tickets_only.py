@@ -77,6 +77,7 @@ def test_tickets_only_email_is_warm_and_branded():
     assert DEC25_PLAYMAKER_URL in p["text"]
     assert DEC25_PLAYMAKER_URL in p["html"] or DEC25_PLAYMAKER_URL.replace("&", "&amp;") in p["html"]
     assert "68d79ff5" in p["text"] and "68d79ff5" in p["html"]
+    assert "6590a01b" not in p["text"] and "6590a01b" not in p["html"]
     assert "Playmaker Entertainment" in p["text"]
     assert "skip" not in p["text"].lower() and "skip" not in p["html"].lower()
     assert "702" not in p["text"] and "$" not in p["text"]
@@ -86,11 +87,13 @@ def test_tickets_only_email_is_warm_and_branded():
     assert "GuestlistGo" in q["text"]
     assert DEC25_URL in q["text"]
     assert "68d79ff5" not in q["text"] and "68d79ff5" not in q["html"]
+    assert "6590a01b" not in q["text"] and "6590a01b" not in q["html"]
     assert q["subject"] == p["subject"]  # stable dedupe key, independent of brand
     posh = worker_emails.tickets_only_email(
         {"source": "Posh", "posh": {"order_number": "77"}}, req, items)
     assert DEC25_URL in posh["text"]
     assert "68d79ff5" not in posh["text"]
+    assert "6590a01b" not in posh["text"]
 
 
 def test_completion_accepts_dec25_tickets_only_without_bookings():
@@ -283,9 +286,11 @@ def test_nye_tickets_only_email_lists_every_venue_link():
     assert "book your spot" in p["text"]
     assert "use one of these links to get your tickets" in p["text"]
     for label, url in DEC31_TICKETS:
-        assert label in p["text"] and url in p["text"]
+        tagged = url + ("&" if "?" in url else "?") + PLAYMAKER_UTM if "tickets.taogroup.com" in url else url
+        assert label in p["text"] and tagged in p["text"]
         assert label in p["html"]
-        assert url in p["html"] or url.replace("&", "&amp;") in p["html"]
+        assert tagged in p["html"] or tagged.replace("&", "&amp;") in p["html"]
+    assert "6590a01b" not in p["text"] and "6590a01b" not in p["html"]
     assert "Calvin Harris at XS Nightclub" in p["text"]
     assert "tickets at" not in p["subject"].lower()
     assert "Playmaker Entertainment" in p["text"]
@@ -297,10 +302,13 @@ def test_nye_tickets_only_email_lists_every_venue_link():
     # rest of the email must not.
     scrubbed = q["text"] + q["html"]
     for url in DEC31_URLS:
+        assert url in q["text"]
         scrubbed = scrubbed.replace(url, "").replace(url.replace("&", "&amp;"), "")
     assert "playmaker" not in scrubbed.lower()
     assert "GuestlistGo" in q["text"]
     assert q["subject"] == p["subject"]
+    assert "68d79ff5" not in q["text"] and "68d79ff5" not in q["html"]
+    assert "6590a01b" not in q["text"] and "6590a01b" not in q["html"]
 
 
 def test_mixed_dec25_and_nye_email_includes_both_links():
@@ -312,9 +320,11 @@ def test_mixed_dec25_and_nye_email_includes_both_links():
     ]
     p = worker_emails.tickets_only_email({}, req, items)
     assert p["subject"] == "Your guest list request - tickets"
-    assert DEC25_URL in p["text"]
+    assert DEC25_PLAYMAKER_URL in p["text"]
     for _label, url in DEC31_TICKETS:
-        assert url in p["text"]
+        tagged = url + ("&" if "?" in url else "?") + PLAYMAKER_UTM if "tickets.taogroup.com" in url else url
+        assert tagged in p["text"]
+    assert "6590a01b" not in p["text"]
     assert "Marquee Nightclub has tickets for sale" in p["text"]
     assert "guest list isn't available" in p["text"]
     assert "book your spot" in p["text"]

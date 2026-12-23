@@ -571,11 +571,17 @@ DAYLIFE_AUTO_VENUES_PAUSED_IN_OFFSEASON = {
     "TAO Beach Dayclub", "Liquid Pool Lounge", "Palm Tree Beach Club"
 }
 
-# TAO Group Hospitality promoter master links (Tom, Dec 22 2026).
-# Posh and guestlistgo.me keep the 659390be account. playmakerentertainment.com
-# submission forms use the 68d79ff5 account, including its TicketSauce utm_id.
-# ticketsauce.promoter_master_url(raw) picks the link for one sign-up.
+# TAO Group Hospitality guest-list ("Passes") promoter master link
+# (Tom, Dec 22 2026). Every sign-up source books guest lists through this
+# account: playmakerentertainment.com, Posh, guestlistgo.me, and any other path.
 TAO_PROMOTER_URL = (
+    "https://tickets.taogroup.com/promoter/6590a01b-47ac-48eb-9781-53230ad120d9"
+    "?utm_source=promoter&utm_id=6590a01b23484488917953230ad120d9"
+)
+TAO_PROMOTER_UTM_ID = "6590a01b23484488917953230ad120d9"
+# Paid ticket links keep the previous source split. Playmaker website
+# submissions use 68d79ff5; Posh and guestlistgo.me use 659390be.
+GUESTLISTGO_TAO_TICKET_URL = (
     "https://tickets.taogroup.com/promoter/659390be-4fe8-4e07-8eb6-367c0ad120d9"
 )
 PLAYMAKER_TAO_PROMOTER_URL = (

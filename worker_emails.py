@@ -1280,9 +1280,9 @@ def is_nye(iso):
 
 
 def nye_ticket_url(raw=None):
-    """TAO promoter master link for this sign-up's source."""
+    """TAO paid-ticket master link for this sign-up's source."""
     import ticketsauce
-    return ticketsauce.promoter_master_url(raw)
+    return ticketsauce.ticket_master_url(raw)
 
 
 def nye_note(nights, raw=None):
@@ -1321,7 +1321,7 @@ def _ticket_label(t):
 
 def _tag_ticket_url(url, raw=None):
     import ticketsauce
-    return ticketsauce.promoter_link(url, raw)
+    return ticketsauce.ticket_link(url, raw)
 
 
 def _item_tickets(item, raw=None):

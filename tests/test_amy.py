@@ -250,14 +250,21 @@ class TaoSafetyTests(unittest.TestCase):
         self.assertIn("Jonathan Sidara", rules.TAO_AUTOMATION_AUTHORIZATION)
         self.assertEqual(
             rules.TAO_PROMOTER_URL,
-            "https://tickets.taogroup.com/promoter/659390be-4fe8-4e07-8eb6-367c0ad120d9",
+            "https://tickets.taogroup.com/promoter/6590a01b-47ac-48eb-9781-53230ad120d9"
+            "?utm_source=promoter&utm_id=6590a01b23484488917953230ad120d9",
         )
+        self.assertEqual(rules.TAO_PROMOTER_UTM_ID, "6590a01b23484488917953230ad120d9")
         self.assertNotIn("68d79ff5", rules.TAO_PROMOTER_URL)
-        self.assertNotIn("utm_id=", rules.TAO_PROMOTER_URL)
+        self.assertNotIn("659390be", rules.TAO_PROMOTER_URL)
+        self.assertNotIn("68d79ff587c84397b19f00330a1e6107", rules.TAO_PROMOTER_URL)
         self.assertEqual(
             rules.PLAYMAKER_TAO_PROMOTER_URL,
             "https://tickets.taogroup.com/promoter/68d79ff5-3d04-4198-83d7-00330a1e6107"
             "?utm_source=promoter&utm_id=68d79ff587c84397b19f00330a1e6107",
+        )
+        self.assertEqual(
+            rules.GUESTLISTGO_TAO_TICKET_URL,
+            "https://tickets.taogroup.com/promoter/659390be-4fe8-4e07-8eb6-367c0ad120d9",
         )
 
 

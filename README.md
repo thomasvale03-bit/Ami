@@ -29,9 +29,7 @@ a real logged-in session — that can't be done blind from a chat. In Claude
 Code:
 
 ```
-playwright codegen https://tickets.taogroup.com/promoter/659390be-4fe8-4e07-8eb6-367c0ad120d9
-# Playmakerentertainment.com forms use:
-# https://tickets.taogroup.com/promoter/68d79ff5-3d04-4198-83d7-00330a1e6107?utm_source=promoter&utm_id=68d79ff587c84397b19f00330a1e6107
+playwright codegen https://tickets.taogroup.com/promoter/6590a01b-47ac-48eb-9781-53230ad120d9?utm_source=promoter&utm_id=6590a01b23484488917953230ad120d9
 ```
 
 Click through checking one real event and submitting one real test guest.

@@ -127,17 +127,20 @@ def test_nye_hold_mentions_omnia_and_promoter_ticket_link(tmp_path):
     )
     assert playmaker_link in p["text"]
     assert playmaker_link.replace("&", "&amp;") in p["html"] or playmaker_link in p["html"]
+    assert "6590a01b" not in p["text"] and "6590a01b" not in p["html"]
     gg = worker_emails.hold_email(
         "r", {"source": "guestlistgo"}, req, [("OMNIA Nightclub", "2026-12-31", "unposted")])
     guestlistgo_link = "https://tickets.taogroup.com/promoter/659390be-4fe8-4e07-8eb6-367c0ad120d9"
     assert guestlistgo_link in gg["text"]
     assert guestlistgo_link in gg["html"]
     assert "68d79ff5" not in gg["text"] and "68d79ff5" not in gg["html"]
+    assert "6590a01b" not in gg["text"] and "6590a01b" not in gg["html"]
     posh = worker_emails.hold_email(
         "r", {"source": "Posh", "posh": {"order_number": "99"}}, req,
         [("OMNIA Nightclub", "2026-12-31", "unposted")])
     assert guestlistgo_link in posh["text"]
     assert "68d79ff5" not in posh["text"]
+    assert "6590a01b" not in posh["text"]
     q = worker_emails.hold_email("r", {}, req, [("OMNIA Nightclub", "2027-01-02", "unposted")])
     assert "NYE" not in q["text"]
     # The partial confirmation's "Still to come" line carries the same NYE note.
