@@ -283,7 +283,8 @@ class Store:
             out.append(row['ref'])
         return out
 
-    def claim(self, slot, now, *, allow_new, limit=10, brand=None, exclude_brands=(), active_only=False):
+    def claim(self, slot, now, *, allow_new, limit=10, brand=None, exclude_brands=(), active_only=False,
+                 venue_group=None):
         """Claim up to `limit` runnable jobs.
 
         Candidates are ordered by soonest source event date (then arrival), so
@@ -307,12 +308,23 @@ class Store:
         scoped = bool(brand or exclude_brands)
         slot = batch_slot(slot, brand, exclude_brands)
 
-        def matches(raw):
-            if not scoped:
-                return True
+        # TAO / other-venue lanes (Tom, Dec 24 2026). A venue-group lane is a
+        # lane of its own: an assigned TAO job does not block the other lane.
+        lane_group = venue_group or None
+        scoped = scoped or bool(lane_group)
+
+        def matches(raw, metadata=None):
             if isinstance(raw, str):
                 raw = json.loads(raw)
-            return in_scope(raw, brand, exclude_brands)
+            if (brand or exclude_brands) and not in_scope(raw, brand, exclude_brands):
+                return False
+            if lane_group:
+                from venue_group import job_group
+                return job_group(raw, metadata) == lane_group
+            return True
+
+        if slot is not None and lane_group:
+            slot = f"{slot}|venue:{lane_group}"
 
         with self.connect() as db:
             self.expire(db, now)
@@ -320,7 +332,7 @@ class Store:
                 "SELECT * FROM queue_jobs WHERE state IN ('assigned','awaiting_human_verification') "
                 "ORDER BY created,ref").fetchall()
             if scoped:
-                active = [row for row in active if matches(row['raw'])]
+                active = [row for row in active if matches(row['raw'], row['metadata'])]
             if active:
                 # In-scope lane is busy: hand back those jobs only, with tokens.
                 return [self.decode(row, token=True) for row in active]
@@ -345,8 +357,8 @@ class Store:
                     break
                 ref = row['ref']
                 raw = json.loads(row['raw'])
-                if not matches(raw):
-                    # Leave the other brand queued. Do not spend the claim.
+                if not matches(raw, row['metadata']):
+                    # Leave the other brand / venue group queued. Do not spend the claim.
                     continue
                 reason = source_policy(ref, raw, today)
                 if reason == TICKETS_ALREADY_PURCHASED:
@@ -832,6 +844,19 @@ class Store:
                     # network, form error): sooner than the next hour.
                     due = now + max(RETRY_IN_MIN, min(retry_in, RETRY_IN_MAX))
                 saved['last_retry'] = {'reason': reason, 'at': now, 'kind': metadata.get('kind')}
+            elif action == 'handoff_tao':
+                # Other-venues worker found this job needs tickets.taogroup.com
+                # (closed club falling back to a TAO club, or the Marquee
+                # Dayclub add-on). Pre-submit only. Back to retry, due now,
+                # pinned to the TAO lane. Saved bookings/progress are kept.
+                if state != 'assigned' or metadata.get('submission_attempted') is not False or not reason:
+                    raise Conflict('Handoff allowed only for explicit pre-submit state')
+                state = 'retry'
+                due = now
+                hist = list(saved.get('venue_group_handoffs') or [])
+                hist.append({'to': 'tao', 'reason': reason, 'at': now})
+                saved['venue_group_handoffs'] = hist
+                saved['venue_group'] = 'tao'
             elif action == 'confirm_retry':
                 # Booking verified, confirmation not delivered (HTTP 429 cap,
                 # mail API error). Retry the CONFIRMATION only: the worker

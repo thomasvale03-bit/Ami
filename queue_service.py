@@ -684,13 +684,16 @@ def handle(method, url, headers, payload, *, s=None, now=None):
                 raise Conflict('Legacy backlog review required; GET /queue/legacy before sole-queue pickup')
             from worker_brand import scope_from_payload
             brand, exclude, active_only = scope_from_payload(payload)
+            from venue_group import group_from_payload
+            venue_group = group_from_payload(payload)
             local = datetime.fromtimestamp(now, PHOENIX)
             paused = os.environ.get('AMY_QUEUE_CLAIMS_PAUSED', '').lower() == 'true'
             limit = max(1, min(int(payload.get('limit', 10)), 25))
             # active_only (stall recovery) never takes a new job. A brand filter
             # is one lane per brand; no filter keeps the single shared lane.
             allow_new = not paused and not active_only
-            scope = dict(brand=brand, exclude_brands=exclude, active_only=active_only)
+            scope = dict(brand=brand, exclude_brands=exclude, active_only=active_only,
+                         venue_group=venue_group)
             if worker_claims():
                 # Railway booking worker: claim whenever idle, no hourly window
                 # and no hourly batch record.
@@ -703,6 +706,8 @@ def handle(method, url, headers, payload, *, s=None, now=None):
             if brand or exclude:
                 body['brand'] = brand
                 body['exclude_brands'] = sorted(exclude)
+            if venue_group:
+                body['venue_group'] = venue_group
             return 200, body
         if method == 'POST' and path.startswith('/queue/requeue/'):
             if not isinstance(payload, dict):
