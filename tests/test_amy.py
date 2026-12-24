@@ -83,8 +83,9 @@ class RoutingTests(unittest.TestCase):
         # No JEWEL requested: the night's primary among the requested clubs leads.
         picks = ["OMNIA Nightclub", "Hakkasan Nightclub", "Marquee Nightclub", "TAO Nightclub"]
         firsts = [self.order(picks, date(2026, 10, d))[0] for d in (12, 13, 14, 15)]
+        # Thursday primary is OMNIA (Tom, Dec 24 2026 2:49 PM Vegas fallback order).
         self.assertEqual(firsts, ["Marquee Nightclub", "OMNIA Nightclub",
-                                  "Hakkasan Nightclub", "Hakkasan Nightclub"])
+                                  "Hakkasan Nightclub", "OMNIA Nightclub"])
 
     def test_jewel_is_pushed_to_the_front_by_default(self):
         # No specific request: JEWEL (the main club) leads every day it's considered.
@@ -99,8 +100,9 @@ class RoutingTests(unittest.TestCase):
     def test_extra_backups_except_tuesday(self):
         self.assertEqual(self.order([], date(2026, 10, 18)),
                          ["OMNIA Nightclub", "TAO Nightclub", "JEWEL Nightclub", "Hakkasan Nightclub", "Marquee Nightclub"])
+        # Tuesday: TAO is closed, so it is no longer listed (Tom, Dec 24 2026).
         self.assertEqual(self.order([], date(2026, 10, 13)),
-                         ["JEWEL Nightclub", "OMNIA Nightclub", "TAO Nightclub"])
+                         ["JEWEL Nightclub", "OMNIA Nightclub"])
 
     def test_requested_club_friday_pushes_jewel_saturday(self):
         # Hakkasan Friday -> JEWEL pushed as Saturday's lead (owner's example).

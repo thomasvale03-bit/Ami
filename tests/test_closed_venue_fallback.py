@@ -169,7 +169,9 @@ def test_fallback_order_and_same_day_omnia_skip():
     friday = date(2026, 11, 20)
     order = fallback_venues_for(friday)
     assert order[0] == "OMNIA Nightclub"
-    assert order[-1] == "TAO Nightclub"  # last resort: any other TAO club
+    # Tom, Dec 24 2026 2:49 PM Vegas: Friday ends XS -> LIV (after the TAO clubs).
+    assert order[-2:] == ["XS Nightclub", "LIV Nightclub"]
+    assert order.index("TAO Nightclub") < order.index("XS Nightclub")
     assert "JEWEL Nightclub" not in fallback_venues_for(date(2026, 11, 27))
     assert "OMNIA Nightclub" not in fallback_venues_for(friday, today=friday)
     assert fallback_venues_for(friday, today=date(2026, 11, 19))[0] == "OMNIA Nightclub"

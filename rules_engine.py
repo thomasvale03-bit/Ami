@@ -166,6 +166,10 @@ def fallback_venues_for(date_obj, previous_night_venue=None, skip=None, today=No
     ordered += ["Hakkasan Nightclub", "Marquee Nightclub"]
     # Last resort (Thomas, Nov 22 2026): any other TAO nightclub open that night.
     ordered += [v for v in rules.NIGHTCLUBS if v not in ordered]
+    # End of the order (Tom, Dec 24 2026 2:49 PM Vegas): Fri XS -> LIV,
+    # Sat LIV -> XS, Sun LIV. Skipped below when venue_open_on is False
+    # (off-schedule weekday or a closed / no-list night in the night rules).
+    ordered += list(getattr(rules, "FALLBACK_TAIL", {}).get(day, []))
     skip = set(skip or ())
     if today is not None and omnia_closed_for_same_day(date_obj, today):
         skip.add("OMNIA Nightclub")

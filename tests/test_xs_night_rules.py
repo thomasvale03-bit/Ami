@@ -15,6 +15,8 @@ XS_RULES = {
                                 "men": "guys free until 11pm / reduced until 1am", "drinks": "N/A"},
     "XS Nightclub|2026-11-25": {"event": "TEST NIGHT", "women": "ladies free until 2am",
                                 "men": "guys free until 1am", "drinks": "open bar until 11pm"},
+    "XS Nightclub|2026-11-28": {"event": "TEST NIGHT", "women": "ladies free until 2am",
+                                "men": "guys free until 1am", "drinks": "open bar until 11pm"},
 }
 
 
@@ -48,7 +50,7 @@ def test_xs_confirmation_shows_terms_in_wynn_section(tmp_path, monkeypatch):
     _xs(tmp_path, monkeypatch)
     uv = FakeUrvenue()
     s, api, worker = mk(tmp_path, uv)
-    s.enqueue("x", raw(venues=["XS"]), NOW)   # night 2026-11-25
+    s.enqueue("x", raw(venues=["XS"], start_date="2026-11-28", end_date="2026-11-28"), NOW)   # night 2026-11-28 (Saturday; XS open Fri/Sat)
     assert worker.run_once()["status"] == "done"
     g = api.sent[0]
     assert "XS guest list terms:" in g["text"]

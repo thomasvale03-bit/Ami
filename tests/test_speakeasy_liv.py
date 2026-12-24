@@ -1024,10 +1024,10 @@ def test_duplicate_name_is_still_saved_when_the_count_grows(monkeypatch):
 
 def test_worker_books_liv_on_speakeasy_not_urvenue(tmp_path):
     s, api, worker, uv, spk = _worker(tmp_path)
-    s.enqueue("liv", raw(venues=["LIV"]), NOW)
+    s.enqueue("liv", raw(venues=["LIV"], start_date="2026-11-27", end_date="2026-11-27"), NOW)
     result = worker.run_once()
     assert result["status"] == "done", result
-    assert spk.adds == [("LIV Nightclub", "2026-11-25")]
+    assert spk.adds == [("LIV Nightclub", "2026-11-27")]
     assert spk.calls[0]["male"] == 1 and spk.calls[0]["female"] == 2
     assert uv.adds == []
     rec = s.get("liv")["metadata"]["evidence"]["bookings"][0]
@@ -1042,7 +1042,7 @@ def test_worker_books_liv_on_speakeasy_not_urvenue(tmp_path):
     assert "Speakeasy Manager" in team["text"] and "FOOTFALL LLC" in team["text"]
     assert "urvenue" not in team["text"].lower()
     assert worker.run_once()["status"] == "idle"
-    assert spk.adds == [("LIV Nightclub", "2026-11-25")]
+    assert spk.adds == [("LIV Nightclub", "2026-11-27")]
 
 
 def test_worker_liv_dayclub_and_liv_beach_use_speakeasy(tmp_path):
@@ -1061,9 +1061,10 @@ def test_worker_liv_dayclub_and_liv_beach_use_speakeasy(tmp_path):
 ])
 def test_worker_xs_and_encore_stay_on_urvenue(tmp_path, venue, canon):
     s, api, worker, uv, spk = _worker(tmp_path)
-    s.enqueue("w", raw(venues=[venue]), NOW)
+    night = "2026-11-27" if canon == "XS Nightclub" else "2026-11-25"  # XS open Fri/Sat only (Dec 24 2026)
+    s.enqueue("w", raw(venues=[venue], start_date=night, end_date=night), NOW)
     assert worker.run_once()["status"] == "done"
-    assert uv.adds == [(canon, "2026-11-25", 1, 2)]
+    assert uv.adds == [(canon, night, 1, 2)]
     assert spk.calls == [] and spk.adds == []
     rec = s.get("w")["metadata"]["evidence"]["bookings"][0]
     assert rec["system"] == "urvenue" and rec["order_id"].startswith("UV-")
@@ -1088,24 +1089,24 @@ def test_worker_closed_liv_falls_back_and_beach_holds(tmp_path):
 
 
 def test_worker_not_posted_holds_like_urvenue(tmp_path):
-    spk = FakeSpeakeasy({("LIV Nightclub", "2026-11-25"): "notposted"})
+    spk = FakeSpeakeasy({("LIV Nightclub", "2026-11-27"): "notposted"})
     s, api, worker, uv, spk = _worker(tmp_path, spk=spk)
-    s.enqueue("h", raw(venues=["LIV"]), NOW)
+    s.enqueue("h", raw(venues=["LIV"], start_date="2026-11-27", end_date="2026-11-27"), NOW)
     result = worker.run_once()
     assert result["status"] == "retry" and "not posted on Speakeasy" in result["reason"]
     assert spk.adds == [] and api.sent[0]["bcc"] == "team@playmakerentertainment.com"
 
 
 def test_worker_uncertain_is_never_resubmitted(tmp_path):
-    spk = FakeSpeakeasy({("LIV Nightclub", "2026-11-25"): "uncertain"})
+    spk = FakeSpeakeasy({("LIV Nightclub", "2026-11-27"): "uncertain"})
     s, api, worker, uv, spk = _worker(tmp_path, spk=spk)
-    s.enqueue("u", raw(venues=["LIV"]), NOW)
+    s.enqueue("u", raw(venues=["LIV"], start_date="2026-11-27", end_date="2026-11-27"), NOW)
     assert worker.run_once()["status"] == "uncertain"
-    assert spk.adds == [("LIV Nightclub", "2026-11-25")]
+    assert spk.adds == [("LIV Nightclub", "2026-11-27")]
     assert api.sent == []
     assert s.get("u")["state"] == "submission_uncertain"
     assert worker.run_once()["status"] == "idle"
-    assert spk.adds == [("LIV Nightclub", "2026-11-25")]
+    assert spk.adds == [("LIV Nightclub", "2026-11-27")]
 
 
 def test_worker_rehearsal_does_not_save(tmp_path):
@@ -1121,7 +1122,7 @@ def test_worker_missing_speakeasy_creds_retries_before_add(tmp_path, monkeypatch
     monkeypatch.delenv("SPEAKEASY_EMAIL", raising=False)
     monkeypatch.delenv("SPEAKEASY_PASSWORD", raising=False)
     s, api, worker, uv, spk = _worker(tmp_path)
-    s.enqueue("p", raw(venues=["LIV"]), NOW)
+    s.enqueue("p", raw(venues=["LIV"], start_date="2026-11-27", end_date="2026-11-27"), NOW)
     result = worker.run_once()
     assert result["status"] == "retry" and "SPEAKEASY_PASSWORD" in result["reason"]
     assert spk.calls == [] and uv.adds == [] and api.sent == []

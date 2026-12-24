@@ -190,12 +190,12 @@ def test_rerun_after_completion_sends_nothing_again(tmp_path):
 
 def test_no_rules_for_the_night_uses_toms_default_terms(tmp_path):
     s, api, worker = make(tmp_path)
-    s.enqueue("z", zraw(start_date="2026-11-26", end_date="2026-11-26", female_count="2", male_count="4"), NOW)
+    s.enqueue("z", zraw(start_date="2026-12-04", end_date="2026-12-04", female_count="2", male_count="4"), NOW)
     assert worker.run_once()["status"] == "done"
     guest, team = api.sent
     assert "Everyone free entry until 1:25 AM or earlier" in guest["text"]
     assert "Everyone free entry until 1:25 AM or earlier" in guest["html"]
-    assert "Thursday 11/26\n" in guest["text"]
+    assert "Friday 12/04\n" in guest["text"]
     _no_confirmation_block(guest)
     assert "no ZOUK rules on file for this night" in team["text"]
 

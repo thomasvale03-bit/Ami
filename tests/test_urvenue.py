@@ -95,10 +95,11 @@ def mk(tmp_path, uv=None, tao=None):
 def test_books_on_urvenue_and_confirms_once(tmp_path, venue, canon):
     uv = FakeUrvenue()
     s, api, worker = mk(tmp_path, uv)
-    s.enqueue("u", raw(venues=[venue]), NOW)
+    night = "2026-11-27" if canon in ("LIV Nightclub", "XS Nightclub") else "2026-11-25"  # LIV/XS open Fri (Dec 24 2026)
+    s.enqueue("u", raw(venues=[venue], start_date=night, end_date=night), NOW)
     result = worker.run_once()
     assert result["status"] == "done", result
-    assert uv.adds == [(canon, "2026-11-25", 1, 2)]
+    assert uv.adds == [(canon, night, 1, 2)]
     row = s.get("u")
     assert row["state"] == "done"
     rec = row["metadata"]["evidence"]["bookings"][0]
@@ -112,7 +113,7 @@ def test_books_on_urvenue_and_confirms_once(tmp_path, venue, canon):
     assert "bcc" not in guest
     if canon in ("XS Nightclub", "LIV Nightclub", "LIV Beach"):
         assert urvenue.uses_api_path(canon) is False
-    assert guest["subject"] == "You're on the Playmaker Entertainment guest list for November 25"
+    assert guest["subject"] == f"You're on the Playmaker Entertainment guest list for November {int(night[-2:])}"
     assert "on the guest list" in guest["text"] and "Order ID" not in guest["text"]
     assert "TAO Group Hospitality Rewards" not in guest["html"]
     if canon in ("XS Nightclub", "Encore Beach Club", "Encore Beach Club At Night"):
@@ -126,7 +127,7 @@ def test_books_on_urvenue_and_confirms_once(tmp_path, venue, canon):
         # Tom's LIV format (Nov 21 2026); no terms on file -> none invented.
         heading = "LIV BEACH @ FONTAINEBLEAU HOTEL" if canon == "LIV Beach" else "LIV @ FONTAINEBLEAU HOTEL"
         for bit in ("TOM\u2019s V (PME) GUESTLIST", "(Footfall promoter)", "Save or Screenshot This EMAIL to get in",
-                    heading, "Wednesday Nov 25 - Rufus Du Sol", "Guestlist terms will be confirmed",
+                    heading, ("Friday Nov 27" if night == "2026-11-27" else "Wednesday Nov 25") + " - Rufus Du Sol", "Guestlist terms will be confirmed",
                     "NO ATHLETIC GEAR", "NO SHORTS(men)", "This Email Is Your Ticket",
                     "*U R on TOM Vale (PME) guestlist", "-Show this EMAIL at Check in & ID"):
             assert bit in guest["text"], bit
@@ -161,9 +162,9 @@ def test_books_on_urvenue_and_confirms_once(tmp_path, venue, canon):
 
 
 def test_not_posted_holds_once_then_books_with_updated(tmp_path):
-    uv = FakeUrvenue({("XS Nightclub", "2026-11-25"): "notposted"})
+    uv = FakeUrvenue({("XS Nightclub", "2026-11-27"): "notposted"})
     s, api, worker = mk(tmp_path, uv)
-    s.enqueue("h", raw(venues=["XS"]), NOW)
+    s.enqueue("h", raw(venues=["XS"], start_date="2026-11-27", end_date="2026-11-27"), NOW)
     assert worker.run_once()["status"] == "retry"
     assert uv.adds == []
     assert len(api.sent) == 1 and "on hold" in api.sent[0]["subject"] and api.sent[0]["bcc"] == TEAM
@@ -248,18 +249,18 @@ def test_closed_liv_beach_goes_on_hold(tmp_path):
 
 
 def test_uncertain_after_click_is_never_resubmitted(tmp_path):
-    uv = FakeUrvenue({("XS Nightclub", "2026-11-25"): "uncertain"})
+    uv = FakeUrvenue({("XS Nightclub", "2026-11-27"): "uncertain"})
     s, api, worker = mk(tmp_path, uv)
-    s.enqueue("x", raw(venues=["XS"]), NOW)
+    s.enqueue("x", raw(venues=["XS"], start_date="2026-11-27", end_date="2026-11-27"), NOW)
     assert worker.run_once()["status"] == "uncertain"
     assert len(uv.adds) == 1 and api.sent == []
     assert s.get("x")["state"] == "submission_uncertain"
 
 
 def test_pre_submit_error_goes_manual_without_emails(tmp_path):
-    uv = FakeUrvenue({("XS Nightclub", "2026-11-25"): "error"})
+    uv = FakeUrvenue({("XS Nightclub", "2026-11-27"): "error"})
     s, api, worker = mk(tmp_path, uv)
-    s.enqueue("e", raw(venues=["XS"]), NOW)
+    s.enqueue("e", raw(venues=["XS"], start_date="2026-11-27", end_date="2026-11-27"), NOW)
     assert worker.run_once()["status"] == "manual"
     assert uv.adds == [] and api.sent == []
     assert "nothing submitted" in s.get("e")["reason"]
@@ -269,7 +270,7 @@ def test_missing_password_is_a_quiet_retry(tmp_path, monkeypatch):
     monkeypatch.delenv("URVENUE_PASSWORD", raising=False)
     uv = FakeUrvenue()
     s, api, worker = mk(tmp_path, uv)
-    s.enqueue("p", raw(venues=["XS"]), NOW)
+    s.enqueue("p", raw(venues=["XS"], start_date="2026-11-27", end_date="2026-11-27"), NOW)
     result = worker.run_once()
     assert result["status"] == "retry" and "URVENUE_PASSWORD" in result["reason"]
     assert uv.adds == [] and api.sent == []  # never a booked email, nothing submitted
@@ -278,8 +279,8 @@ def test_missing_password_is_a_quiet_retry(tmp_path, monkeypatch):
 def test_trip_with_tao_and_urvenue_nights_one_email_each(tmp_path):
     uv = FakeUrvenue()
     s, api, worker = mk(tmp_path, uv)
-    s.enqueue("t", raw(venues=["XS", "Hakkasan Nightclub"], start_date="2026-11-25", end_date="2026-11-26",
-                       itinerary={"2026-11-25": ["XS Nightclub"], "2026-11-26": ["Hakkasan Nightclub"]}), NOW)
+    s.enqueue("t", raw(venues=["XS", "Hakkasan Nightclub"], start_date="2026-11-27", end_date="2026-11-28",
+                       itinerary={"2026-11-27": ["XS Nightclub"], "2026-11-28": ["Hakkasan Nightclub"]}), NOW)
     assert worker.run_once()["status"] == "done"
     assert [p["to"] for p in api.sent] == ["guest@example.invalid", TEAM]
     g = api.sent[0]
@@ -331,13 +332,13 @@ def test_liv_rules_fill_the_night_block(tmp_path, monkeypatch):
 def test_liv_example_entries_are_never_used(tmp_path, monkeypatch):
     _rules(tmp_path, monkeypatch, {})
     s, api, worker = mk(tmp_path, FakeUrvenue())
-    s.enqueue("x", raw(venues=["LIV"]), NOW)
+    s.enqueue("x", raw(venues=["LIV"], start_date="2026-11-27", end_date="2026-11-27"), NOW)
     assert worker.run_once()["status"] == "done"
     assert "EXAMPLE" not in api.sent[0]["text"] and "Guestlist terms will be confirmed" in api.sent[0]["text"]
     notes = _alerts(tmp_path)
     assert len(notes) == 1 and notes[0]["kind"] == "liv_rules_missing"
     item = notes[0]["items"][0]
-    assert item["ref"] == "x" and item["dates"] == "2026-11-25" and "LIV Nightclub" in item["venue"]
+    assert item["ref"] == "x" and item["dates"] == "2026-11-27" and "LIV Nightclub" in item["venue"]
 
 
 def test_liv_beach_and_liv_trip_two_headings_partial_rules(tmp_path, monkeypatch):
@@ -694,10 +695,10 @@ def _seed_booked(worker, ref, venue, night, order="0138d09f-cc19-4a55-8bca-bc94f
 
 
 def test_already_booked_night_in_this_job_is_not_resubmitted(tmp_path):
-    uv = FakeUrvenue({("LIV Nightclub", "2026-11-25"): "notposted"})
+    uv = FakeUrvenue({("LIV Nightclub", "2026-11-27"): "notposted"})
     s, api, worker = mk(tmp_path, uv, FakeTao(dayclubs=True))
-    _seed_booked(worker, "e", "Marquee Dayclub", "2026-11-25")
-    s.enqueue("e", raw(venues=["LIV"]), NOW)
+    _seed_booked(worker, "e", "Marquee Dayclub", "2026-11-27")
+    s.enqueue("e", raw(venues=["LIV"], start_date="2026-11-27", end_date="2026-11-27"), NOW)
     assert worker.run_once()["status"] == "retry"
     guest = [p for p in api.sent if p["to"] == "guest@example.invalid"]
     assert len(guest) == 1 and guest[0]["subject"].startswith("You're on the Playmaker")
@@ -718,8 +719,8 @@ def test_already_booked_night_in_this_job_is_not_resubmitted(tmp_path):
 def test_already_booked_night_plus_new_booking_sends_confirmation(tmp_path):
     uv = FakeUrvenue()
     s, api, worker = mk(tmp_path, uv, FakeTao(dayclubs=True))
-    _seed_booked(worker, "hb", "Marquee Dayclub", "2026-11-25")
-    s.enqueue("hb", raw(venues=["XS"]), NOW)
+    _seed_booked(worker, "hb", "Marquee Dayclub", "2026-11-27")
+    s.enqueue("hb", raw(venues=["XS"], start_date="2026-11-27", end_date="2026-11-27"), NOW)
     assert worker.run_once()["status"] == "done"
     guest, team = api.sent
     assert guest["subject"].startswith("You're on the Playmaker") and "UV-" not in guest["subject"]
@@ -730,10 +731,10 @@ def test_already_booked_night_plus_new_booking_sends_confirmation(tmp_path):
 def test_fresh_partial_confirmation_when_a_night_is_still_unposted(tmp_path):
     """A newly booked night + an unposted night still gets the early partial
     confirmation ("Still to come")."""
-    uv = FakeUrvenue({("LIV Nightclub", "2026-11-26"): "notposted"})
+    uv = FakeUrvenue({("LIV Nightclub", "2026-11-28"): "notposted"})
     s, api, worker = mk(tmp_path, uv)
-    s.enqueue("p", raw(venues=["XS", "LIV"], start_date="2026-11-25", end_date="2026-11-26",
-                       itinerary={"2026-11-25": ["XS Nightclub"], "2026-11-26": ["LIV Nightclub"]}), NOW)
+    s.enqueue("p", raw(venues=["XS", "LIV"], start_date="2026-11-27", end_date="2026-11-28",
+                       itinerary={"2026-11-27": ["XS Nightclub"], "2026-11-28": ["LIV Nightclub"]}), NOW)
     assert worker.run_once()["status"] == "retry"
     guest = [p for p in api.sent if p["to"] == "guest@example.invalid"]
     assert len(guest) == 1 and guest[0]["subject"].startswith("You're on the Playmaker")

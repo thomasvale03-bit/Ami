@@ -318,9 +318,11 @@ VENUE_SCHEDULE = {
     # https://taogroup.com/venues/marquee-nightclub-las-vegas/contact/
     # tickets.taogroup.com and the worker ledger show 11:00 AM (Thu-Sun posted
     # at the time of writing; official hours still include Mon-Wed).
+    # Thomas (Dec 24 2026, 2:39 PM Vegas): Marquee Dayclub days are pending
+    # until he updates them later (11 AM-6 PM). tbd: never treated as closed.
     "Marquee Dayclub": {
-        "status": "verified",
-        "days": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
+        "status": "tbd",
+        "days": [],
         "doors": "11:00 AM",
         "closes": "6:00 PM",
     },
@@ -358,9 +360,18 @@ VENUE_SCHEDULE = {
     # Thomas will supply days and times (t922u). Never treat other days as closed.
     # Thomas (Dec 1 2026): XS has no Sundays; Sunday requests fall through
     # DEFAULT_ROUTING (OMNIA first, then TAO).
-    "XS Nightclub": {"status": "tbd", "days": [], "doors": None, "closes": None,
-                     "closed_days": ["Sunday"]},
-    "LIV Nightclub": {"status": "tbd", "days": [], "doors": None, "closes": None},
+    # Thomas (Dec 24 2026, 2:39 PM Vegas): normal week XS is open Friday and
+    # Saturday. Sunday stays in closed_days (Thomas, Dec 1 2026).
+    "XS Nightclub": {"status": "verified", "days": ["Friday", "Saturday"],
+                     "doors": None, "closes": None, "closed_days": ["Sunday"]},
+    # Thomas (Dec 24 2026, 2:39 PM Vegas): normal week LIV is open Friday,
+    # Saturday and Sunday.
+    "LIV Nightclub": {"status": "verified", "days": ["Friday", "Saturday", "Sunday"],
+                      "doors": None, "closes": None},
+    # Thomas (Dec 24 2026, 2:39 PM Vegas): normal week ZOUK is open Friday and
+    # Saturday. A closed / no-list night in zouk-night-rules.json still wins.
+    "ZOUK Nightclub": {"status": "verified", "days": ["Friday", "Saturday"],
+                       "doors": None, "closes": None},
     "LIV Beach": {"status": "tbd", "days": [], "doors": None, "closes": None},
     "Encore Beach Club": {"status": "tbd", "days": [], "doors": None, "closes": None},
     "Encore Beach Club At Night": {"status": "tbd", "days": [], "doors": None, "closes": None},
@@ -484,14 +495,30 @@ def zip_or_default(value):
 # --- Default nightclub routing (used only when no specific venue tied to
 # a date, or requested venue is unavailable) ------------------------------
 
+# Thomas (Dec 24 2026, 2:49 PM Vegas) approved fallback order:
+#   Mon: Marquee
+#   Tue: OMNIA (only open club; closed list -> existing OMNIA tickets rule)
+#   Wed: Hakkasan -> Marquee
+#   Thu: OMNIA -> Hakkasan -> TAO
+#   Fri: OMNIA (advance) -> Hakkasan -> Marquee -> TAO -> XS -> LIV
+#   Sat: OMNIA (advance) -> Marquee -> Hakkasan -> TAO -> LIV -> XS
+#   Sun: OMNIA -> TAO -> LIV
+# XS / LIV are appended by rules_engine.fallback_venues_for (FALLBACK_TAIL).
 DEFAULT_ROUTING = {
     "Monday":    {"primary": "Marquee Nightclub", "fallback": "best_available"},
-    "Tuesday":   {"primary": "OMNIA Nightclub", "fallback": ["TAO Nightclub", "best_available"]},
+    "Tuesday":   {"primary": "OMNIA Nightclub", "fallback": "best_available"},
     "Wednesday": {"primary": "Hakkasan Nightclub", "fallback": "Marquee Nightclub"},
-    "Thursday":  {"primary": "Hakkasan Nightclub", "fallback": "TAO Nightclub"},
-    "Friday":    {"primary": "JEWEL Nightclub", "fallback": "Hakkasan Nightclub"},
-    "Saturday":  {"primary": "JEWEL Nightclub", "fallback": "Marquee Nightclub"},
+    "Thursday":  {"primary": "OMNIA Nightclub", "fallback": ["Hakkasan Nightclub", "TAO Nightclub"]},
+    "Friday":    {"primary": "OMNIA Nightclub", "fallback": ["Hakkasan Nightclub", "Marquee Nightclub", "TAO Nightclub"]},
+    "Saturday":  {"primary": "OMNIA Nightclub", "fallback": ["Marquee Nightclub", "Hakkasan Nightclub", "TAO Nightclub"]},
     "Sunday":    {"primary": "OMNIA Nightclub", "fallback": ["TAO Nightclub", "best_available"]},  # owner rule 2026-10-14: Sundays OMNIA first, then TAO
+}
+
+# Non-TAO nightclubs tried at the end of the fallback order (Tom, Dec 24 2026).
+FALLBACK_TAIL = {
+    "Friday":   ["XS Nightclub", "LIV Nightclub"],
+    "Saturday": ["LIV Nightclub", "XS Nightclub"],
+    "Sunday":   ["LIV Nightclub"],
 }
 
 # JEWEL and Liquid are Playmaker's main clubs — always lead with them when

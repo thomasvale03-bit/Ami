@@ -1328,6 +1328,16 @@ class Worker:
                        kind="unposted")
         return self._fallback_nightclub(ref, venue, night, night_date, request, rehearse, token, booked, stop)
 
+    def _book_fallback_alt(self, ref, alt, night, request, rehearse, token):
+        """Book one fallback club on its own platform: XS on urvenue, LIV
+        Nightclub on Speakeasy, TAO Group clubs on tickets.taogroup.com.
+        XS / LIV are never sent to the TAO portal (Tom, Dec 24 2026)."""
+        if alt == "XS Nightclub":
+            return self._book_urvenue(ref, alt, night, request, rehearse, token)
+        if alt == "LIV Nightclub":
+            return self._book_speakeasy_liv(ref, alt, night, request, rehearse, token)
+        return self._book_tao(ref, alt, night, request, rehearse, token, partial=False)
+
     def _fallback_nightclub(self, ref, venue, night, night_date, request, rehearse, token, booked, stop):
         """DEFAULT_ROUTING fallbacks (OMNIA first) for a requested nightclub
         that is closed, needs a code, or is not operating that night."""
@@ -1346,10 +1356,15 @@ class Worker:
                 raise Stop("uncertain", f"{alt} {night}: a submit started earlier with no confirmed result; "
                            "check TAO/Speakeasy before any resubmit")
             try:
-                item = self._book_tao(ref, alt, night, request, rehearse, token, partial=False)
+                item = self._book_fallback_alt(ref, alt, night, request, rehearse, token)
             except Stop as alt_stop:
                 last_stop = alt_stop
                 if alt_stop.extra.get("kind") in FALLBACK_KINDS:
+                    continue
+                if alt in ("XS Nightclub", "LIV Nightclub") and alt_stop.extra.get("kind") in ("closed", "login"):
+                    # XS / LIV fallback (Tom, Dec 24 2026): closed on its own
+                    # site or night rules, or its login is not configured ->
+                    # try the next club in the order.
                     continue
                 if alt_stop.extra.get("kind") == "form_error":
                     # Open list, form did not take: try the next open list.
@@ -1506,10 +1521,13 @@ class Worker:
                         raise Stop("uncertain", f"{alt} {night}: a submit started earlier with no confirmed result; "
                                    "check TAO before any resubmit")
                     try:
-                        got = self._book_tao(ref, alt, night, request, rehearse, token, partial=False)
+                        got = self._book_fallback_alt(ref, alt, night, request, rehearse, token)
                     except Stop as stop:
                         if stop.action != "uncertain" and stop.extra.get("kind") in (
                                 "unposted", "unavailable", "access_code", "form_error"):
+                            continue
+                        if (alt in ("XS Nightclub", "LIV Nightclub") and stop.action != "uncertain"
+                                and stop.extra.get("kind") in ("closed", "login")):
                             continue
                         raise
                     got["record"]["split_of"] = venue

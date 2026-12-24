@@ -80,8 +80,8 @@ def test_closed_flag_and_generic_zouk_file(tmp_path, monkeypatch):
     })
     assert rules.venue_open_on("ZOUK", date(2026, 11, 28)) is False
     assert rules.venue_open_on("ZOUK Nightclub", date(2026, 11, 28)) is False
-    # Open night with terms: no verified schedule, so stay None (not forced closed).
-    assert rules.venue_open_on("ZOUK", date(2026, 11, 27)) is None
+    # Open Friday with terms: ZOUK is open Fri/Sat on the verified schedule (Dec 24 2026).
+    assert rules.venue_open_on("ZOUK", date(2026, 11, 27)) is True
     assert liv_rules.is_no_list(liv_rules.for_night("ZOUK", "2026-11-28"))
     assert not liv_rules.is_no_list(liv_rules.for_night("ZOUK", "2026-11-27"))
     assert liv_rules.for_night("ZOUK Nightclub", "2026-11-27")["event"] == "James Hype"
