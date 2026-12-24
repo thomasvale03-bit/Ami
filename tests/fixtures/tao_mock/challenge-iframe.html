@@ -3,18 +3,26 @@
 <head><title>Just a moment...</title></head>
 <body>
   <h1>Just a moment...</h1>
+  <p>Performing security verification</p>
   <p>Verify you are human</p>
   <iframe title="Widget containing a Cloudflare security challenge"
           src="challenge-iframe-inner.html"
           width="300" height="65"></iframe>
   <script>
     const KEY = "tao-check-clicked";
-    window.addEventListener("message", (event) => {
-      if (event.data === "tao-check-clicked") sessionStorage.setItem(KEY, "1");
-    });
-    if (sessionStorage.getItem(KEY) === "1") {
+    function showCleared() {
       document.title = "TAO Group Hospitality";
       document.body.innerHTML = "<h1>TAO Group Hospitality</h1><p>Marquee Nightclub Passes</p>";
+    }
+    window.addEventListener("message", (event) => {
+      if (event.data === "tao-check-clicked") {
+        sessionStorage.setItem(KEY, "1");
+        document.body.innerHTML = "<h1>Performing security verification</h1><p>Verifying you are human. This may take a few seconds.</p>";
+        setTimeout(showCleared, 800);
+      }
+    });
+    if (sessionStorage.getItem(KEY) === "1") {
+      showCleared();
     }
   </script>
 </body>

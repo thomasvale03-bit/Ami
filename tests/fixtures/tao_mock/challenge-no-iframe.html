@@ -13,11 +13,13 @@
       document.title = "TAO Group Hospitality";
       document.body.innerHTML = "<h1>TAO Group Hospitality</h1><p>Marquee Nightclub Passes</p>";
     }
+    function showVerifying() {
+      document.body.innerHTML = "<h1>Performing security verification</h1><p>Verifying you are human. This may take a few seconds.</p>";
+      setTimeout(showCleared, 800);
+    }
     if (sessionStorage.getItem(KEY) === "1") {
       showCleared();
     } else {
-      // Closed shadow root: no iframe, and page JS / Playwright locators
-      // cannot see the checkbox. A mouse click on the visible box still works.
       const host = document.getElementById("cf-widget-host");
       const root = host.attachShadow({mode: "closed"});
       root.innerHTML = `
@@ -29,6 +31,7 @@
         </label>`;
       root.getElementById("cf-check").addEventListener("change", () => {
         sessionStorage.setItem(KEY, "1");
+        showVerifying();
       });
     }
   </script>

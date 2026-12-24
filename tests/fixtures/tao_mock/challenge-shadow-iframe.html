@@ -8,16 +8,20 @@
   <div id="cf-widget-host" style="width:300px;height:65px;"></div>
   <script>
     const KEY = "tao-check-clicked";
-    window.addEventListener("message", (event) => {
-      if (event.data === "tao-check-clicked") sessionStorage.setItem(KEY, "1");
-    });
-    if (sessionStorage.getItem(KEY) === "1") {
+    function showCleared() {
       document.title = "TAO Group Hospitality";
       document.body.innerHTML = "<h1>TAO Group Hospitality</h1><p>Marquee Nightclub Passes</p>";
+    }
+    window.addEventListener("message", (event) => {
+      if (event.data === "tao-check-clicked") {
+        sessionStorage.setItem(KEY, "1");
+        document.body.innerHTML = "<h1>Performing security verification</h1><p>Verifying you are human. This may take a few seconds.</p>";
+        setTimeout(showCleared, 800);
+      }
+    });
+    if (sessionStorage.getItem(KEY) === "1") {
+      showCleared();
     } else {
-      // Matches the live TAO interstitial: the widget is visible, but
-      // document.querySelectorAll("iframe") is empty because the iframe
-      // sits in a closed shadow root.
       const host = document.getElementById("cf-widget-host");
       const root = host.attachShadow({mode: "closed"});
       root.innerHTML = `<iframe title="Widget containing a Cloudflare security challenge"

@@ -145,6 +145,78 @@ class SecurityCheckClickTests(unittest.TestCase):
         self.assertFalse(tao_portal._security_check_showing(page))
         self.assertIs(tao_portal._wait_out_security_check(page), page)
 
+    def test_verification_in_progress_is_not_interrupted_by_reload(self):
+        class VerifyingPage(FakeChallengePage):
+            def __init__(self):
+                super().__init__(clears_on_reload=False)
+                self.verifying = False
+                self.verify_waits = 0
+                self.interrupted = False
+
+            def reload(self, **kwargs):
+                self.reload_calls += 1
+                if self.verifying:
+                    self.interrupted = True
+                    self.verifying = False
+                    self.clicked = False
+
+            def wait_for_timeout(self, ms):
+                self.waits += ms
+                if self.verifying:
+                    self.verify_waits += ms
+                    if self.verify_waits >= 6000:
+                        self.verifying = False
+                        self.showing = False
+
+            def locator(self, selector):
+                page = self
+                body = super().locator(selector)
+
+                class Body:
+                    def inner_text(self, timeout=None):
+                        if page.verifying:
+                            return ("Performing security verification. "
+                                    "Verifying you are human. This may take a few seconds.")
+                        return body.inner_text(timeout=timeout)
+
+                    def count(self):
+                        return body.count()
+
+                    def nth(self, index):
+                        return self
+
+                    def is_visible(self):
+                        return (not page.verifying) and body.is_visible()
+
+                    def click(self, timeout=None):
+                        body.click(timeout=timeout)
+                        page.verifying = True
+                        page.verify_waits = 0
+
+                    def evaluate_all(self, js):
+                        return []
+
+                return Body()
+
+        page = VerifyingPage()
+        with mock.patch.dict(os.environ, {"TAO_CHALLENGE_WAIT_SECONDS": "3", "TAO_CHALLENGE_RETRIES": "3"}):
+            tao_portal._open_promoter_page(page)
+        self.assertFalse(page.interrupted)
+        self.assertEqual(page.reload_calls, 0)
+        self.assertFalse(page.showing)
+        self.assertGreaterEqual(page.verify_waits, 6000)
+
+    def test_challenge_settle_does_not_wait_for_networkidle(self):
+        class Page:
+            def __init__(self):
+                self.calls = []
+            def wait_for_load_state(self, state, timeout=None):
+                self.calls.append((state, timeout))
+        page = Page()
+        tao_portal._settle_challenge(page)
+        self.assertEqual(page.calls, [("domcontentloaded", tao_portal.CHALLENGE_SETTLE_TIMEOUT_MS)])
+        self.assertNotIn("networkidle", [state for state, _ in page.calls])
+
     def test_worker_retry_defaults_are_overridden_by_booking_worker(self):
         source = pathlib.Path(tao_portal.__file__).read_text()
         self.assertIn('TAO_CHALLENGE_RETRIES", "4"', source)
@@ -226,6 +298,32 @@ class BrowserSecurityCheckTests(unittest.TestCase):
         self.assertFalse(tao_portal.is_security_check(title, body))
         self.assertIn("Marquee Nightclub Passes", body)
 
+    def test_click_that_starts_verification_is_not_interrupted_by_reload(self):
+        from playwright.sync_api import sync_playwright
+        url = (MOCK / "challenge-verifying.html").as_uri()
+        reloads = []
+        with mock.patch.object(tao_portal, "TAO_PROMOTER_URL", url), \
+             mock.patch.dict(os.environ, {"TAO_CHALLENGE_WAIT_SECONDS": "3", "TAO_CHALLENGE_RETRIES": "3",
+                                          "AMY_BROWSER_HEADLESS": "true"}):
+            with sync_playwright() as p:
+                browser = tao_portal.launch_browser(p)
+                page = browser.new_page()
+                real_reload = page.reload
+
+                def spy_reload(*args, **kwargs):
+                    reloads.append(True)
+                    return real_reload(*args, **kwargs)
+
+                page.reload = spy_reload
+                try:
+                    tao_portal._open_promoter_page(page)
+                    title, body = page.title(), page.locator("body").inner_text()
+                finally:
+                    browser.close()
+        self.assertEqual(reloads, [])
+        self.assertFalse(tao_portal.is_security_check(title, body))
+        self.assertIn("Marquee Nightclub Passes", body)
+
     def test_stuck_check_raises_tao_blocked(self):
         from playwright.sync_api import sync_playwright
         url = (MOCK / "challenge-stuck.html").as_uri()
@@ -254,6 +352,7 @@ class BrowserSecurityCheckTests(unittest.TestCase):
                     with self.assertLogs("amy.tao", level="INFO") as captured:
                         tao_portal._open_promoter_page(page)
                     self.assertTrue(any("cleared after refresh" in line or "cleared after click" in line
+                                        or "cleared after verification" in line
                                         for line in captured.output))
                 finally:
                     browser.close()

@@ -120,7 +120,14 @@ class TaoBlocked(Exception):
 def is_security_check(title, body):
     text = f"{title}\n{body}".lower()
     return ("just a moment" in text or "performing security verification" in text
-            or "verify you are human" in text)
+            or "verify you are human" in text or "verifying you are human" in text
+            or "stuck looping" in text)
+
+
+def is_verification_in_progress(title, body):
+    """True while Cloudflare is still checking a click that already landed."""
+    text = f"{title}\n{body}".lower()
+    return "verifying you are human" in text or "stuck looping" in text
 
 
 # Visible Cloudflare / TAO interstitial controls. Only used while
@@ -151,6 +158,14 @@ CHALLENGE_WIDGET_HOSTS = (
 )
 SECURITY_CLICK_TIMEOUT_MS = 3_000
 SECURITY_CLICK_SETTLE_MS = 3_000
+# Cloudflare says verification "may take a few seconds". Reloading after 3s
+# cancels that check. Wait long enough for it to finish before refreshing.
+SECURITY_VERIFY_WAIT_MS = 25_000
+SECURITY_VERIFY_POLL_MS = 500
+# Checkbox center on the live TAO widget is about 21-22 CSS px from the
+# widget's left edge. 30 px lands on the checkbox border or the label.
+CHECKBOX_INSET_PX = 22
+CHALLENGE_SETTLE_TIMEOUT_MS = 5_000
 
 
 class SubmissionUncertain(Exception):
@@ -528,6 +543,34 @@ def _settle(page):
         log.warning("TAO page load states did not arrive and the DOM may not be ready")
 
 
+def _settle_challenge(page):
+    """Short settle for the Cloudflare interstitial.
+
+    The check page keeps talking to Cloudflare, so networkidle often never
+    comes and a 60s wait stalls every retry. The checkbox is usable once the
+    document has loaded."""
+    try:
+        page.wait_for_load_state("domcontentloaded", timeout=CHALLENGE_SETTLE_TIMEOUT_MS)
+        return
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        page.wait_for_load_state("load", timeout=CHALLENGE_SETTLE_TIMEOUT_MS)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _settle_after_navigation(page):
+    """Use the short challenge settle while the security check is showing."""
+    try:
+        if _security_check_showing(page):
+            _settle_challenge(page)
+            return
+    except Exception:  # noqa: BLE001
+        pass
+    _settle(page)
+
+
 def _goto_promoter(page, url=None):
     """Open a URL (the promoter page by default) with a 60s timeout.
 
@@ -539,7 +582,7 @@ def _goto_promoter(page, url=None):
     try:
         page.goto(url, wait_until="domcontentloaded", timeout=PAGE_LOAD_TIMEOUT_MS)
         if hasattr(_raw_page(page), "wait_for_load_state"):
-            _settle(page)
+            _settle_after_navigation(page)
         if not page_unreadable(page):
             return page
         reason = "page was blank or showed an error after opening"
@@ -682,6 +725,8 @@ def _mouse_click(page, x, y):
         return False
     try:
         mouse.click(float(x), float(y))
+        log.info("Clicked the visible TAO security-check checkbox at CSS (%.0f, %.0f)",
+                 float(x), float(y))
         return True
     except Exception:  # noqa: BLE001
         return False
@@ -705,8 +750,8 @@ def _widget_checkbox_point(box):
     height = box.get("height") or 0
     if width < 40 or height < 20:
         return None
-    return (box["x"] + min(30, max(8, width * 0.12)),
-            box["y"] + height / 2)
+    inset = min(CHECKBOX_INSET_PX, max(8, width * 0.08))
+    return (box["x"] + inset, box["y"] + height / 2)
 
 
 def _click_box(page, box, checkbox_side=False):
@@ -749,7 +794,7 @@ def _click_cloudflare_iframe(page):
             try:
                 if box and box.get("width") and box.get("height"):
                     iframe.click(
-                        position={"x": min(30, max(8, box["width"] * 0.12)),
+                        position={"x": min(CHECKBOX_INSET_PX, max(8, box["width"] * 0.08)),
                                   "y": box["height"] / 2},
                         timeout=SECURITY_CLICK_TIMEOUT_MS)
                 else:
@@ -1017,7 +1062,16 @@ def click_security_check(page):
     drawn beside the 'Verify you are human' label."""
     if not _security_check_showing(page):
         return False
+    title, body = _page_title_body(page)
+    if is_verification_in_progress(title, body):
+        log.info("TAO security check is still verifying; not clicking again")
+        return False
     try:
+        # Prefer the checkbox center. A child-frame widget click is only a
+        # fallback: the live log used that path, and a 30px inset missed.
+        if _click_via_cdp(page):
+            log.info("Clicked the visible TAO security-check checkbox")
+            return True
         frames = _challenge_frames(page)
         for frame in frames:
             if _click_checkbox_controls_in(frame):
@@ -1032,9 +1086,6 @@ def click_security_check(page):
             return True
         if _click_child_frame_widgets(page):
             log.info("Clicked the visible TAO security-check widget in a child frame")
-            return True
-        if _click_via_cdp(page):
-            log.info("Clicked the visible TAO security-check checkbox")
             return True
         if _click_verify_text_checkbox(page):
             log.info("Clicked the visible TAO security-check checkbox beside the verify label")
@@ -1058,22 +1109,79 @@ def _reload_after_security_check(page):
         return _goto_promoter(page)
 
 
+def _verification_in_progress(page):
+    title, body = _page_title_body(page)
+    return is_verification_in_progress(title, body)
+
+
+def _wait_for_verification(page):
+    """After a checkbox click, wait for Cloudflare to finish verifying.
+
+    Returns 'cleared', 'reset', or 'timeout'. Never reloads while
+    'Verifying you are human' is showing."""
+    deadline_ms = SECURITY_VERIFY_WAIT_MS
+    waited = 0
+    saw_verifying = False
+    logged_verifying = False
+    while waited <= deadline_ms:
+        if not _security_check_showing(page):
+            return "cleared"
+        if _verification_in_progress(page):
+            saw_verifying = True
+            if not logged_verifying:
+                log.info("TAO security check is verifying; waiting for it to finish")
+                logged_verifying = True
+        elif saw_verifying:
+            log.info("TAO security check returned to the checkbox after verifying")
+            return "reset"
+        try:
+            page.wait_for_timeout(SECURITY_VERIFY_POLL_MS)
+        except Exception:  # noqa: BLE001
+            break
+        waited += SECURITY_VERIFY_POLL_MS
+    if not _security_check_showing(page):
+        return "cleared"
+    if _verification_in_progress(page):
+        log.info("TAO security check is still verifying after %sms; waiting longer before any refresh",
+                 SECURITY_VERIFY_WAIT_MS)
+        extra = 0
+        while extra < SECURITY_VERIFY_WAIT_MS:
+            try:
+                page.wait_for_timeout(SECURITY_VERIFY_POLL_MS)
+            except Exception:  # noqa: BLE001
+                break
+            extra += SECURITY_VERIFY_POLL_MS
+            if not _security_check_showing(page):
+                return "cleared"
+            if not _verification_in_progress(page):
+                return "reset"
+        return "timeout"
+    return "timeout"
+
+
 def _wait_out_security_check(page):
-    """Wait, click the visible check, and refresh until the page clears.
+    """Wait, click the visible check, and refresh only when a refresh is needed.
 
     The check is not shown every time. When it appears, wait (it sometimes
     clears on its own), click the visible verification checkbox if it is
-    still showing, then refresh. Repeat a few times. If it will not clear,
-    raise TaoBlocked so the job stops with nothing submitted."""
+    still showing, then wait for 'Verifying you are human' to finish.
+    Refresh only if the checkbox is still showing and verification is not
+    in progress. If it will not clear, raise TaoBlocked so the job stops
+    with nothing submitted."""
     if not _security_check_showing(page):
         return page
     waits = max(int(os.environ.get("TAO_CHALLENGE_RETRIES", "4")), 1)
     pause = max(int(os.environ.get("TAO_CHALLENGE_WAIT_SECONDS", "12")), 3)
     for attempt in range(waits):
-        _settle(page)
+        _settle_challenge(page)
         if not _security_check_showing(page):
             log.info("TAO security check cleared")
             return page
+        if _verification_in_progress(page):
+            outcome = _wait_for_verification(page)
+            if outcome == "cleared" or not _security_check_showing(page):
+                log.info("TAO security check cleared after verification")
+                return page
         log.info("TAO security check showing; waiting %ss then retrying (%d/%d)",
                  pause, attempt + 1, waits)
         try:
@@ -1083,19 +1191,33 @@ def _wait_out_security_check(page):
         if not _security_check_showing(page):
             log.info("TAO security check cleared while waiting")
             return page
+        if _verification_in_progress(page):
+            outcome = _wait_for_verification(page)
+            if outcome == "cleared" or not _security_check_showing(page):
+                log.info("TAO security check cleared after verification")
+                return page
+            continue
         clicked = click_security_check(page)
         if clicked:
-            try:
-                page.wait_for_timeout(SECURITY_CLICK_SETTLE_MS)
-            except Exception:  # noqa: BLE001
-                pass
-            if not _security_check_showing(page):
+            outcome = _wait_for_verification(page)
+            if outcome == "cleared" or not _security_check_showing(page):
                 log.info("TAO security check cleared after click")
                 return page
+            if outcome == "timeout" and _verification_in_progress(page):
+                log.info("TAO security check still verifying; not refreshing yet")
+                continue
+        if _verification_in_progress(page):
+            log.info("TAO security check still verifying; not refreshing yet")
+            continue
         page = _reload_after_security_check(page)
-        _settle(page)
+        _settle_challenge(page)
         if not _security_check_showing(page):
             log.info("TAO security check cleared after refresh")
+            return page
+    if _verification_in_progress(page):
+        outcome = _wait_for_verification(page)
+        if outcome == "cleared" or not _security_check_showing(page):
+            log.info("TAO security check cleared after verification")
             return page
     if not _security_check_showing(page):
         log.info("TAO security check cleared")
