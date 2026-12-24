@@ -523,6 +523,11 @@ def live_loop(worker, work_dir, loop=True, step=5, heartbeat=600, clock=time.tim
                 log.exception("Monitor tick failed")
         if not loop:
             return result or {"status": "not_scheduled", "next": next_pickup_label(now)}
+        try:
+            import tao_portal
+            tao_portal.keep_awake_mouse_tick(now)
+        except Exception:  # noqa: BLE001
+            log.exception("Keep-awake mouse move failed")
         if now - last_beat >= heartbeat:
             last_beat = now
             ensure_browser()

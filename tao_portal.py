@@ -37,6 +37,8 @@ has succeeded. main.py refuses --live until then.
 import logging
 import os
 import re
+import sys
+import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -652,7 +654,17 @@ def _click_first_visible(locator, timeout=SECURITY_CLICK_TIMEOUT_MS):
             item = locator.nth(i)
             if not item.is_visible():
                 continue
+            box = None
+            try:
+                box = item.bounding_box()
+            except Exception:  # noqa: BLE001
+                box = None
+            page = getattr(item, "page", None)
+            center = _box_center(box) if box else None
+            if page is not None and center and _css_click(page, center[0], center[1]):
+                return True
             item.click(timeout=timeout)
+            log.info("Clicked the TAO security-check control with the in-browser click")
             return True
         except Exception:  # noqa: BLE001
             continue
@@ -717,19 +729,314 @@ def _click_verify_label_or_button_in(target):
     return False
 
 
-def _mouse_click(page, x, y):
-    """Send a real mouse click at CSS viewport coordinates, like a person."""
+def _cdp_debug_port():
+    raw = os.environ.get("AMY_BROWSER_CDP_URL", "").strip()
+    if not raw:
+        return None
+    try:
+        return urlparse(raw).port
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _windows_session_locked():
+    """True when the interactive Windows session is locked."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        desktop = user32.OpenInputDesktop(0, False, 0x0100)
+        if not desktop:
+            return True
+        user32.CloseDesktop(desktop)
+        return False
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _windows_process_command_line(pid):
+    try:
+        import subprocess
+        completed = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"],
+            capture_output=True, text=True, timeout=8)
+        return (completed.stdout or "").strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _is_worker_chrome_command(cmdline, port=None):
+    """True only for the booking worker Chrome, never Tom's personal Chrome."""
+    text = (cmdline or "").lower().replace("/", "\\")
+    if not text:
+        return False
+    port = port if port is not None else _cdp_debug_port()
+    if port and f"--remote-debugging-port={int(port)}" in text:
+        return True
+    return "amy-worker-chrome" in text
+
+
+def _find_worker_chrome_hwnd(page_title=""):
+    """Return the visible worker Chrome HWND, or None. Never returns personal Chrome."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    found = []
+    port = _cdp_debug_port()
+    title_want = (page_title or "").strip().lower()
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def _enum(hwnd, _lparam):
+        if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+            return True
+        class_name = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, class_name, 256)
+        if class_name.value != "Chrome_WidgetWin_1":
+            return True
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if not _is_worker_chrome_command(_windows_process_command_line(pid.value), port):
+            return True
+        length = user32.GetWindowTextLengthW(hwnd)
+        title = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, title, length + 1)
+        found.append((hwnd, title.value or ""))
+        return True
+
+    user32.EnumWindows(_enum, 0)
+    if not found:
+        return None
+    if title_want:
+        for hwnd, title in found:
+            if title_want in title.lower() or title.lower() in title_want:
+                return hwnd
+    return found[0][0]
+
+
+def _viewport_metrics(page):
+    raw = _raw_page(page)
+    evaluate = getattr(raw, "evaluate", None)
+    if not callable(evaluate):
+        return None
+    try:
+        metrics = evaluate(
+            """() => ({
+                screenX: window.screenX, screenY: window.screenY,
+                outerWidth: window.outerWidth, outerHeight: window.outerHeight,
+                innerWidth: window.innerWidth, innerHeight: window.innerHeight,
+                dpr: window.devicePixelRatio || 1
+            })""")
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(metrics, dict):
+        return None
+    return metrics
+
+
+def _screen_point_for_css(page, css_x, css_y, hwnd=None):
+    """Map a CSS viewport point to physical screen pixels for the real mouse."""
+    metrics = _viewport_metrics(page)
+    if not metrics:
+        return None
+    try:
+        dpr = float(metrics.get("dpr") or 1) or 1
+        inner_w = float(metrics["innerWidth"])
+        inner_h = float(metrics["innerHeight"])
+        outer_w = float(metrics["outerWidth"])
+        outer_h = float(metrics["outerHeight"])
+        screen_x = float(metrics["screenX"])
+        screen_y = float(metrics["screenY"])
+    except Exception:  # noqa: BLE001
+        return None
+    if inner_w <= 0 or inner_h <= 0:
+        return None
+    border = max(0.0, (outer_w - inner_w) / 2.0)
+    chrome_top = max(0.0, outer_h - inner_h - border)
+    css_screen_x = screen_x + border + float(css_x)
+    css_screen_y = screen_y + chrome_top + float(css_y)
+
+    if sys.platform == "win32" and hwnd:
+        try:
+            import ctypes
+            from ctypes import wintypes
+            user32 = ctypes.windll.user32
+            try:
+                user32.SetProcessDPIAware()
+            except Exception:  # noqa: BLE001
+                pass
+            rect = wintypes.RECT()
+            point = wintypes.POINT(0, 0)
+            if user32.GetClientRect(hwnd, ctypes.byref(rect)) and user32.ClientToScreen(hwnd, ctypes.byref(point)):
+                client_w = rect.right - rect.left
+                client_h = rect.bottom - rect.top
+                toolbar = max(0, client_h - int(round(inner_h * dpr)))
+                return (int(round(point.x + float(css_x) * dpr)),
+                        int(round(point.y + toolbar + float(css_y) * dpr)))
+        except Exception:  # noqa: BLE001
+            pass
+    return (int(round(css_screen_x * dpr)), int(round(css_screen_y * dpr)))
+
+
+def _point_over_worker_window(hwnd, screen_x, screen_y):
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        point = wintypes.POINT(int(screen_x), int(screen_y))
+        hit = user32.WindowFromPoint(point)
+        if not hit:
+            return False
+        root = user32.GetAncestor(hit, 2)  # GA_ROOT
+        return int(root or hit) == int(hwnd)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _real_windows_mouse_click(page, css_x, css_y):
+    """Move the physical Windows pointer to the checkbox and click it.
+
+    Returns (ok, reason). Only the worker Chrome window is focused or clicked.
+    """
+    if sys.platform != "win32":
+        return False, "not Windows"
+    if _windows_session_locked():
+        return False, "session locked"
+    try:
+        title = page.title() or ""
+    except Exception:  # noqa: BLE001
+        title = ""
+    hwnd = _find_worker_chrome_hwnd(title)
+    if not hwnd:
+        return False, "worker Chrome window not visible"
+    point = _screen_point_for_css(page, css_x, css_y, hwnd=hwnd)
+    if not point:
+        return False, "coordinates unknown"
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        user32.SetForegroundWindow(hwnd)
+        if not _point_over_worker_window(hwnd, point[0], point[1]):
+            return False, "coordinates unknown"
+        if not user32.SetCursorPos(int(point[0]), int(point[1])):
+            return False, "could not move the real mouse"
+        user32.mouse_event(0x0002, 0, 0, 0, 0)  # LEFTDOWN
+        user32.mouse_event(0x0004, 0, 0, 0, 0)  # LEFTUP
+        log.info("Clicked the TAO security-check checkbox with the real Windows mouse "
+                 "at screen (%s, %s) CSS (%.0f, %.0f)",
+                 point[0], point[1], float(css_x), float(css_y))
+        return True, ""
+    except Exception as exc:  # noqa: BLE001
+        return False, f"{type(exc).__name__}: {exc}"
+
+
+def _in_browser_mouse_click(page, x, y):
     raw = _raw_page(page)
     mouse = getattr(raw, "mouse", None)
     if mouse is None:
         return False
     try:
         mouse.click(float(x), float(y))
-        log.info("Clicked the visible TAO security-check checkbox at CSS (%.0f, %.0f)",
-                 float(x), float(y))
+        log.info("Clicked the visible TAO security-check checkbox with the in-browser click "
+                 "at CSS (%.0f, %.0f)", float(x), float(y))
         return True
     except Exception:  # noqa: BLE001
         return False
+
+
+_booking_click_lock = threading.Lock()
+_booking_click_depth = 0
+KEEP_AWAKE_SECONDS = 3600
+KEEP_AWAKE_NUDGE_PX = 2
+_last_keep_awake = 0.0
+
+
+def booking_click_in_progress():
+    return _booking_click_depth > 0
+
+
+def _begin_booking_click():
+    global _booking_click_depth
+    with _booking_click_lock:
+        _booking_click_depth += 1
+
+
+def _end_booking_click():
+    global _booking_click_depth
+    with _booking_click_lock:
+        _booking_click_depth = max(0, _booking_click_depth - 1)
+
+
+def _css_click(page, x, y):
+    """Click CSS viewport coordinates with the real Windows mouse when possible."""
+    _begin_booking_click()
+    try:
+        ok, reason = _real_windows_mouse_click(page, x, y)
+        if ok:
+            log.info("Used the real Windows mouse for the TAO security-check click")
+            return True
+        if sys.platform == "win32":
+            log.info("Real Windows mouse click unavailable (%s); falling back to the in-browser click",
+                     reason or "unknown")
+        return _in_browser_mouse_click(page, x, y)
+    finally:
+        _end_booking_click()
+
+
+def _windows_cursor_pos():
+    import ctypes
+    from ctypes import wintypes
+    point = wintypes.POINT()
+    if not ctypes.windll.user32.GetCursorPos(ctypes.byref(point)):
+        return None
+    return int(point.x), int(point.y)
+
+
+def keep_awake_mouse_tick(now=None):
+    """Nudge the real Windows mouse at least once an hour. Never clicks.
+
+    Skips the move while a booking click is in progress. Safe to call from the
+    worker idle loop, including the quiet window."""
+    global _last_keep_awake
+    now = time.time() if now is None else float(now)
+    if sys.platform != "win32":
+        return False
+    if booking_click_in_progress():
+        return False
+    if _last_keep_awake and now - _last_keep_awake < KEEP_AWAKE_SECONDS:
+        return False
+    if _windows_session_locked():
+        log.info("Keep-awake mouse move skipped: session locked")
+        return False
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        pos = _windows_cursor_pos()
+        if not pos:
+            log.info("Keep-awake mouse move skipped: cursor position unknown")
+            return False
+        nudge_x = pos[0] + KEEP_AWAKE_NUDGE_PX
+        if not user32.SetCursorPos(nudge_x, pos[1]):
+            log.info("Keep-awake mouse move skipped: could not move the real mouse")
+            return False
+        user32.SetCursorPos(pos[0], pos[1])
+        _last_keep_awake = now
+        log.info("Keep-awake mouse move: nudged the real Windows mouse by %spx", KEEP_AWAKE_NUDGE_PX)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        log.info("Keep-awake mouse move skipped (%s: %s)", type(exc).__name__, str(exc)[:160])
+        return False
+
+
+def _mouse_click(page, x, y):
+    """Click CSS viewport coordinates, preferring the real Windows mouse."""
+    return _css_click(page, x, y)
 
 
 def _box_center(box):
@@ -1066,6 +1373,7 @@ def click_security_check(page):
     if is_verification_in_progress(title, body):
         log.info("TAO security check is still verifying; not clicking again")
         return False
+    _begin_booking_click()
     try:
         # Prefer the checkbox center. A child-frame widget click is only a
         # fallback: the live log used that path, and a 30px inset missed.
@@ -1097,8 +1405,11 @@ def click_security_check(page):
         log.info("TAO security-check click did not land (%s: %s)",
                  type(exc).__name__, str(exc)[:160])
         return False
-    log.info("TAO security-check click did not land (%s)", _click_miss_detail(page))
-    return False
+    else:
+        log.info("TAO security-check click did not land (%s)", _click_miss_detail(page))
+        return False
+    finally:
+        _end_booking_click()
 
 
 def _reload_after_security_check(page):
@@ -1940,7 +2251,11 @@ def submit_registration(listing, guest, rehearse=False, screenshot_path=None, be
             if before_submit is not None:
                 before_submit()
             try:
-                button.click(timeout=8_000)
+                _begin_booking_click()
+                try:
+                    button.click(timeout=8_000)
+                finally:
+                    _end_booking_click()
             except Exception as exc:  # noqa: BLE001 - click never fired
                 return stop(f"Submit Order click did not register ({type(exc).__name__}); nothing submitted")
             deadline = time.monotonic() + max(SUBMIT_REGISTER_WAIT_MS, 200) / 1000

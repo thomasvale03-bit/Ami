@@ -206,6 +206,88 @@ class SecurityCheckClickTests(unittest.TestCase):
         self.assertFalse(page.showing)
         self.assertGreaterEqual(page.verify_waits, 6000)
 
+    def test_real_windows_mouse_is_used_when_available(self):
+        clicks = []
+
+        def fake_real(page, css_x, css_y):
+            clicks.append((css_x, css_y))
+            return True, ""
+
+        page = mock.Mock()
+        page._page = page
+        page.mouse.click.side_effect = AssertionError("in-browser click should not run")
+        with mock.patch.object(tao_portal, "_real_windows_mouse_click", side_effect=fake_real), \
+             mock.patch.object(tao_portal.sys, "platform", "win32"), \
+             self.assertLogs("amy.tao", level="INFO") as captured:
+            self.assertTrue(tao_portal._css_click(page, 212, 336))
+        self.assertEqual(clicks, [(212, 336)])
+        page.mouse.click.assert_not_called()
+        self.assertTrue(any("real Windows mouse" in line for line in captured.output))
+        self.assertFalse(any("falling back" in line for line in captured.output))
+
+    def test_falls_back_to_in_browser_click_when_real_mouse_cannot_run(self):
+        page = mock.Mock()
+        page._page = page
+        with mock.patch.object(tao_portal, "_real_windows_mouse_click",
+                               return_value=(False, "session locked")), \
+             mock.patch.object(tao_portal.sys, "platform", "win32"), \
+             self.assertLogs("amy.tao", level="INFO") as captured:
+            self.assertTrue(tao_portal._css_click(page, 212, 336))
+        page.mouse.click.assert_called_once_with(212.0, 336.0)
+        self.assertTrue(any("session locked" in line and "falling back" in line
+                            for line in captured.output))
+        self.assertTrue(any("in-browser click" in line for line in captured.output))
+
+    def test_personal_chrome_is_not_treated_as_the_worker_window(self):
+        self.assertFalse(tao_portal._is_worker_chrome_command(
+            r'"C:\Program Files\Google\Chrome\Application\chrome.exe"', port=9336))
+        self.assertTrue(tao_portal._is_worker_chrome_command(
+            r'chrome.exe --user-data-dir=C:\Users\user1\amy-worker-chrome --remote-debugging-port=9336',
+            port=9336))
+        self.assertTrue(tao_portal._is_worker_chrome_command(
+            r'chrome.exe --user-data-dir=C:\Users\user1\amy-worker-chrome',
+            port=9336))
+
+    def test_screen_point_uses_viewport_metrics(self):
+        page = mock.Mock()
+        page._page = page
+        page.evaluate.return_value = {
+            "screenX": 0, "screenY": 0, "outerWidth": 1280, "outerHeight": 720,
+            "innerWidth": 1280, "innerHeight": 585, "dpr": 1.5,
+        }
+        with mock.patch.object(tao_portal.sys, "platform", "linux"):
+            point = tao_portal._screen_point_for_css(page, 212, 336)
+        # chrome_top = 720 - 585 = 135; physical = CSS * 1.5
+        self.assertEqual(point, (318, 706))
+
+    def test_keep_awake_moves_mouse_without_clicking_and_skips_during_booking_click(self):
+        moves = []
+        clicks = []
+
+        class User32:
+            def SetCursorPos(self, x, y):
+                moves.append((x, y))
+                return 1
+
+        tao_portal._last_keep_awake = 0.0
+        with mock.patch.object(tao_portal.sys, "platform", "win32"), \
+             mock.patch.object(tao_portal, "_windows_session_locked", return_value=False), \
+             mock.patch.object(tao_portal, "_windows_cursor_pos", return_value=(100, 200)), \
+             mock.patch("ctypes.windll", create=True) as windll, \
+             self.assertLogs("amy.tao", level="INFO") as captured:
+            windll.user32 = User32()
+            self.assertTrue(tao_portal.keep_awake_mouse_tick(now=1_000))
+            self.assertFalse(tao_portal.keep_awake_mouse_tick(now=1_000 + 10))
+            tao_portal._begin_booking_click()
+            try:
+                self.assertFalse(tao_portal.keep_awake_mouse_tick(now=1_000 + 4000))
+            finally:
+                tao_portal._end_booking_click()
+            self.assertTrue(tao_portal.keep_awake_mouse_tick(now=1_000 + 4000))
+        self.assertEqual(clicks, [])
+        self.assertEqual(moves, [(102, 200), (100, 200), (102, 200), (100, 200)])
+        self.assertTrue(any("Keep-awake mouse move" in line for line in captured.output))
+
     def test_challenge_settle_does_not_wait_for_networkidle(self):
         class Page:
             def __init__(self):
