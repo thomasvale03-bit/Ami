@@ -1,0 +1,33 @@
+<!doctype html>
+<html>
+<head><title>Just a moment...</title></head>
+<body>
+  <h1>tickets.taogroup.com</h1>
+  <h2>Performing security verification</h2>
+  <p>Verify you are human</p>
+  <div id="cf-widget-host" style="width:300px;height:65px;"></div>
+  <script>
+    const KEY = "tao-check-clicked";
+    function showCleared() {
+      document.title = "TAO Group Hospitality";
+      document.body.innerHTML = "<h1>TAO Group Hospitality</h1><p>Marquee Nightclub Passes</p>";
+    }
+    window.addEventListener("message", (event) => {
+      if (event.data === "tao-check-clicked") {
+        sessionStorage.setItem(KEY, "1");
+        document.body.innerHTML = "<h1>Performing security verification</h1><p>Verifying you are human. This may take a few seconds.</p>";
+        setTimeout(showCleared, 800);
+      }
+    });
+    if (sessionStorage.getItem(KEY) === "1") {
+      showCleared();
+    } else {
+      const host = document.getElementById("cf-widget-host");
+      const root = host.attachShadow({mode: "closed"});
+      root.innerHTML = `<iframe title="Widget containing a Cloudflare security challenge"
+                                src="challenge-iframe-inner.html"
+                                width="300" height="65"></iframe>`;
+    }
+  </script>
+</body>
+</html>

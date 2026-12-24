@@ -1,0 +1,29 @@
+<!doctype html>
+<html>
+<head><title>Just a moment...</title></head>
+<body>
+  <h1>Just a moment...</h1>
+  <p>Performing security verification</p>
+  <p>Verify you are human</p>
+  <label><input id="cf-check" type="checkbox"> Verify you are human</label>
+  <script>
+    const KEY = "tao-check-clicked";
+    function showCleared() {
+      document.title = "TAO Group Hospitality";
+      document.body.innerHTML = "<h1>TAO Group Hospitality</h1><p>Marquee Nightclub Passes</p>";
+    }
+    function showVerifying() {
+      document.body.innerHTML = "<h1>Performing security verification</h1><p>Verifying you are human. This may take a few seconds.</p>";
+      setTimeout(showCleared, 800);
+    }
+    if (sessionStorage.getItem(KEY) === "1") {
+      showCleared();
+    } else {
+      document.getElementById("cf-check").addEventListener("change", () => {
+        sessionStorage.setItem(KEY, "1");
+        showVerifying();
+      });
+    }
+  </script>
+</body>
+</html>
