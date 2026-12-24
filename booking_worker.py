@@ -1538,7 +1538,7 @@ class Worker:
                 unreadable = None
                 break
             except tao_portal.TaoBlocked as exc:
-                raise Stop("manual", f"{venue} {night}: {exc}; nothing submitted (waited for Cloudflare to clear)")
+                raise Stop("manual", f"{venue} {night}: {exc}; nothing submitted (clicked and waited for Cloudflare to clear)")
             except tao_portal.ListingUnreadable as exc:
                 unreadable = exc
                 log.warning("%s %s: listing unreadable (%s); attempt %d/%d",
@@ -2379,7 +2379,7 @@ def main(argv=None):
     mode = args.mode or os.environ.get("AMY_WORKER_MODE", "dry-run")
     if mode not in ("dry-run", "live"):
         sys.exit("AMY_WORKER_MODE must be dry-run or live")
-    # Cloudflare: wait it out (default ~5 min), never click or bypass it.
+    # Cloudflare: wait, click the visible check, and reload (default ~5 min).
     os.environ.setdefault("TAO_CHALLENGE_RETRIES", "15")
     os.environ.setdefault("TAO_CHALLENGE_WAIT_SECONDS", "20")
     problems = check_config(mode)

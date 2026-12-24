@@ -1,0 +1,36 @@
+<!doctype html>
+<html>
+<head><title>Just a moment...</title></head>
+<body>
+  <h1>tickets.taogroup.com</h1>
+  <h2>Performing security verification</h2>
+  <p>This website uses a security service to protect against malicious bots.
+     This page is displayed while the website verifies you are not a bot.</p>
+  <div id="cf-widget-host" style="width:300px;height:65px;background:#2b2b2b;"></div>
+  <script>
+    const KEY = "tao-check-clicked";
+    function showCleared() {
+      document.title = "TAO Group Hospitality";
+      document.body.innerHTML = "<h1>TAO Group Hospitality</h1><p>Marquee Nightclub Passes</p>";
+    }
+    if (sessionStorage.getItem(KEY) === "1") {
+      showCleared();
+    } else {
+      // Closed shadow root: no iframe, and page JS / Playwright locators
+      // cannot see the checkbox. A mouse click on the visible box still works.
+      const host = document.getElementById("cf-widget-host");
+      const root = host.attachShadow({mode: "closed"});
+      root.innerHTML = `
+        <label style="display:flex;align-items:center;width:300px;height:65px;
+                      color:#fff;font:16px sans-serif;">
+          <input id="cf-check" type="checkbox"
+                 style="width:22px;height:22px;margin:0 12px;">
+          Verify you are human
+        </label>`;
+      root.getElementById("cf-check").addEventListener("change", () => {
+        sessionStorage.setItem(KEY, "1");
+      });
+    }
+  </script>
+</body>
+</html>
