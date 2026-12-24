@@ -111,7 +111,14 @@ class Api:
 
     def claim(self, *, active_only=False, limit=1):
         from worker_brand import claim_payload
-        return self._call("POST", "/queue/claim", claim_payload(limit=limit, active_only=active_only), self.queue_token)
+        body = claim_payload(limit=limit, active_only=active_only)
+        # TAO Worker: AMY_WORKER_VENUE_GROUP=tao. Current worker: =other.
+        # Unset keeps the single shared lane.
+        from venue_group import group_from_env
+        group = group_from_env()
+        if group:
+            body["venue_group"] = group
+        return self._call("POST", "/queue/claim", body, self.queue_token)
 
     def jobs(self, state="queued", limit=100):
         return self._call("GET", f"/queue/jobs?state={quote(state)}&limit={limit}", None, self.queue_token)
@@ -536,6 +543,11 @@ def live_loop(worker, work_dir, loop=True, step=5, heartbeat=600, clock=time.tim
                 log.exception("Monitor tick failed")
         if not loop:
             return result or {"status": "not_scheduled", "next": next_pickup_label(now)}
+        try:
+            import tao_portal
+            tao_portal.keep_awake_mouse_tick(now)
+        except Exception:  # noqa: BLE001
+            log.exception("Keep-awake mouse move failed")
         if now - last_beat >= heartbeat:
             last_beat = now
             ensure_browser()
@@ -724,7 +736,7 @@ class Worker:
 
     def _finish_stop(self, ref, token, raw, stop):
         meta = {"worker": "railway", **stop.extra}
-        if stop.action == "retry":
+        if stop.action in ("retry", "handoff_tao"):
             meta["submission_attempted"] = False
         if stop.action == "confirm_retry":
             # Booked; only the confirmation failed. The queue retries the
@@ -1173,7 +1185,37 @@ class Worker:
         return ref in names
 
     def _add_marquee_dayclub(self, ref, nights, request, rehearse, token, out):
-        """Add Marquee Dayclub on each itinerary date it is open, through 2027-03-31."""
+        """Marquee Dayclub add-on: OFF since Tom, Dec 24 2026 11:01 AM Vegas:
+        "to make it less complicated do not add dayclubs, to every sign up."
+
+        No new dayclub is booked for a sign-up that did not request one. A
+        dayclub the guest did request is booked by the normal requested-venue
+        loop, not here. A Marquee Dayclub add-on already submitted earlier for
+        this job is kept (never cancelled) and stays on the confirmation.
+        """
+        from config import rules
+        dates = []
+        for _, night in nights:
+            if night not in dates:
+                dates.append(night)
+        for night in dates:
+            if any((i.get("record") or {}).get("venue") == "Marquee Dayclub"
+                   and (i.get("record") or {}).get("date") == night for i in out):
+                continue
+            saved_items = []
+            key = night_key(ref, "Marquee Dayclub", night)
+            entry = self.ledger.get(key) or {}
+            if (entry.get("record") or {}).get("verified"):
+                saved_items.append({"record": entry["record"], "meta": entry.get("meta") or {}})
+            prog = (getattr(self, "_progress_bookings", None) or {}).get(f"Marquee Dayclub|{night}")
+            if isinstance(prog, dict) and prog.get("verified"):
+                saved_items.append({"record": prog, "meta": {"resumed_from": "queue progress"}})
+            if saved_items:
+                out.append(saved_items[0])
+        return
+
+    def _add_marquee_dayclub_retired(self, ref, nights, request, rehearse, token, out):
+        """Old add-on (owner rule 2026-10-25, through 2027-03-31). Retired Dec 24 2026."""
         from config import rules
         if nights and all(rules.is_drais(v) or rules.is_door_venue(v) for v, _ in nights):
             return
@@ -1333,10 +1375,21 @@ class Worker:
         that is closed, needs a code, or is not operating that night."""
         FALLBACK_KINDS = ("unposted", "unavailable", "access_code")
         from rules_engine import fallback_venues_for
+        from config import rules
         prev = self._previous_nightclub(night, booked)
         last_stop = stop
         open_but_failed = []
+        tickets_only_alts = []
+        tried_pending = False
         for alt in fallback_venues_for(night_date, prev, skip={venue}, today=self._today()):
+            # Tickets-only club that night (e.g. OMNIA Sat Dec 26): no guest
+            # list to fall back onto. Skip it and try the next open TAO club
+            # (Tom, Dec 24 2026: offer its tickets only if nothing else is open).
+            alt_policy = rules.date_tickets_only(night_date, alt)
+            if alt_policy:
+                tickets_only_alts.append((alt, alt_policy))
+                log.info("%s %s: fallback skips %s (tickets-only that night)", venue, night, alt)
+                continue
             alt_key = night_key(ref, alt, night)
             alt_entry = self.ledger.get(alt_key) or {}
             saved = alt_entry.get("record") or {}
@@ -1350,6 +1403,8 @@ class Worker:
             except Stop as alt_stop:
                 last_stop = alt_stop
                 if alt_stop.extra.get("kind") in FALLBACK_KINDS:
+                    if alt_stop.extra.get("kind") == "unposted":
+                        tried_pending = True
                     continue
                 if alt_stop.extra.get("kind") == "form_error":
                     # Open list, form did not take: try the next open list.
@@ -1366,6 +1421,24 @@ class Worker:
             return item
         if last_stop.action == "uncertain":
             raise last_stop
+        if tickets_only_alts and not tried_pending and not open_but_failed:
+            # No club with a guest list is left that night; the only open club
+            # is tickets-only. Record it so the existing tickets-only email
+            # (with that club's ticket link) goes out instead of a hold.
+            alt, policy = tickets_only_alts[0]
+            tickets = list(policy.get("tickets") or [])
+            url = policy.get("url") or (tickets[0]["url"] if tickets else "")
+            self._tickets_only.append({
+                "requested_venue": venue,
+                "date": night,
+                "ticket_venue": policy.get("venue") or alt,
+                "url": url,
+                "tickets": tickets,
+                "fallback_from": venue,
+            })
+            log.info("%s %s: no open guest-list fallback; tickets-only offer for %s",
+                     venue, night, policy.get("venue") or alt)
+            return None
         if open_but_failed:
             # Another list is open: retry the booking, never a hold email.
             raise Stop("retry", f"{venue} {night}: closed; open fallback list(s) "
@@ -1496,7 +1569,7 @@ class Worker:
                              if (i.get("record") or {}).get("date") == night}
             prev = self._previous_nightclub(night, out)
             alts = [v for v in fallback_venues_for(night_date, prev, skip=booked_venues | {venue}, today=self._today())
-                    if rules.is_nightclub(v)]
+                    if rules.is_nightclub(v) and not rules.date_tickets_only(night_date, v)]
             self._party_override = {**(getattr(self, "_party_override", None) or {}), night: rem}
             try:
                 for alt in alts:
@@ -1572,6 +1645,14 @@ class Worker:
                 pass
 
     def _book_tao(self, ref, venue, night, request, rehearse, token, partial):
+        from venue_group import group_from_env
+        if not rehearse and group_from_env() == "other":
+            # The other-venues worker never books on tickets.taogroup.com.
+            # Hand the job to the TAO lane (retry, due now, pinned to TAO).
+            # Nothing has been submitted for this night; saved bookings stay.
+            raise Stop("handoff_tao",
+                       f"{venue} {night}: needs tickets.taogroup.com; handed to the TAO Worker queue",
+                       kind="venue_group_handoff", venue=venue, night=night)
         import tao_portal
         from config import venues as venue_cfg
         if venue_cfg.never_tao(venue):
@@ -1590,7 +1671,7 @@ class Worker:
                 unreadable = None
                 break
             except tao_portal.TaoBlocked as exc:
-                raise Stop("manual", f"{venue} {night}: {exc}; nothing submitted (waited for Cloudflare to clear)")
+                raise Stop("manual", f"{venue} {night}: {exc}; nothing submitted (clicked and waited for Cloudflare to clear)")
             except tao_portal.ListingUnreadable as exc:
                 unreadable = exc
                 log.warning("%s %s: listing unreadable (%s); attempt %d/%d",
@@ -2575,7 +2656,7 @@ def main(argv=None):
     mode = args.mode or os.environ.get("AMY_WORKER_MODE", "dry-run")
     if mode not in ("dry-run", "live"):
         sys.exit("AMY_WORKER_MODE must be dry-run or live")
-    # Cloudflare: wait it out (default ~5 min), never click or bypass it.
+    # Cloudflare: wait, click the visible check, and reload (default ~5 min).
     os.environ.setdefault("TAO_CHALLENGE_RETRIES", "15")
     os.environ.setdefault("TAO_CHALLENGE_WAIT_SECONDS", "20")
     problems = check_config(mode)
