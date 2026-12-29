@@ -576,8 +576,6 @@ def render_scottsdale_venue(first_name, venue_name, nights):
           <p style="margin:0;font-family:'Playfair Display',Georgia,serif;font-size:26px;line-height:32px;color:#FFFFFF;font-weight:700;letter-spacing:2px;">{v_esc}</p>
           <p style="margin:0 0 16px 0;font-size:14px;color:#A8A8A8;">{addr}</p>
           <p style="margin:0;">Ladies Free: <strong>before 12am</strong></p>
-          <p style="margin:12px 0 0 0;">&#128248; Tag US on IG so We can repost your story</p>
-          <p style="margin:0;"><a href="https://www.instagram.com/playmaker.entertainment/" target="_blank" style="color:#D4AF37;text-decoration:none;font-weight:700;">@playmaker.entertainment</a></p>
         </td></tr>
       </table>
     </td></tr>
@@ -604,13 +602,36 @@ def render_scottsdale_venue_text(first_name, venue_name, nights):
     return (f"Hi {fn},\n\nYou're on the Playmaker Entertainment guest list for:\n" + "\n".join(rows) +
             "\n\n" + CAPACITY_LINE +
             f"\n\nThomas Vale's GUESTLIST\nPlaymaker Entertainment\n\n{venue_name.upper()}\n{addr}\n\nLadies Free: before 12am\n\n"
-            "Tag US on IG so We can repost your story\n@playmaker.entertainment: https://www.instagram.com/playmaker.entertainment/\n\n"
             "How to get in: no app or pass needed. Just check in at the door under your name.\n\n"
             "Arrive early and bring a valid, government-issued 21+ photo ID. Guest-list admission is subject to "
             "the venue's rules, dress code, and capacity.\n\nQuestions? Email info@playmakerentertainment.com\n\nPlaymaker Entertainment")
 
 
-def scottsdale_confirmation_email(first_name, venue_name, dates_iso,
+
+# Scottsdale follow line (Tom, Dec 29 2026): every Scottsdale guest confirmation.
+SCOTTSDALE_FOLLOW_URL = "https://www.instagram.com/th3partyplug/"
+SCOTTSDALE_FOLLOW_TEXT = ("Make sure to follow @th3partyplug for all your Scottsdale needs!\n"
+                          "VIP, guest list, outings and much more!")
+SCOTTSDALE_FOLLOW_HTML = (
+    '    <!-- Scottsdale follow @th3partyplug -->\n'
+    '    <tr><td align="center" bgcolor="#0d0d0d" class="px bg-card" style="background-color:#0d0d0d;background-image:linear-gradient(#0d0d0d,#0d0d0d);padding:28px 40px 0 40px;">\n'
+    '      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#111111" style="border:1px solid #D4AF37;border-radius:10px;background-color:#111111;background-image:linear-gradient(#111111,#111111);">\n'
+    '        <tr><td align="center" style="padding:18px 22px;font-family:\'Inter\',Helvetica,Arial,sans-serif;font-size:15px;line-height:23px;color:#F5F5F5;">\n'
+    '          <p style="margin:0;">Make sure to follow <a href="' + SCOTTSDALE_FOLLOW_URL + '" target="_blank" style="color:#D4AF37;text-decoration:none;font-weight:700;">@th3partyplug</a> for all your Scottsdale needs!<br>VIP, guest list, outings and much more!</p>\n'
+    '        </td></tr>\n'
+    '      </table>\n'
+    '    </td></tr>\n\n'
+)
+
+
+def _add_scottsdale_follow_html(html, marker):
+    i = html.index(marker)
+    i = html.rfind("\n", 0, i) + 1  # start of the marker's line, keeps indentation
+    return html[:i] + SCOTTSDALE_FOLLOW_HTML + html[i:]
+
+
+
+def _scottsdale_confirmation_email_base(first_name, venue_name, dates_iso,
                                   last_name=None, female_count=None, male_count=None,
                                   full_name=None):
     """Return (subject, text, html) for a Scottsdale confirmation.
@@ -647,6 +668,37 @@ def scottsdale_confirmation_email(first_name, venue_name, dates_iso,
     subj = f"You're on the list: {canon} \u2014 {subj_dates} \u2014 Playmaker Entertainment"
     return subj, render_scottsdale_venue_text(first_name, canon, short_labels), render_scottsdale_venue(first_name, canon, short_labels)
 
+
+
+def _add_scottsdale_follow_text(text, venue_name):
+    """Plain-text follow line directly under the venue block (Tom, Dec 29 2026)."""
+    vl = (venue_name or "").lower()
+    if "almost famous" in vl or "riot house" in vl:
+        # Door-banner venue details come right before the YOUR NIGHTS section.
+        anchor = "\n\nYOUR NIGHTS\n"
+        if anchor in text:
+            i = text.index(anchor)
+            return text[:i] + "\n\n" + SCOTTSDALE_FOLLOW_TEXT + text[i:]
+    else:
+        # Guestlist details block ends with the "Ladies Free" line.
+        tag = "Ladies Free: before 12am"
+        if tag in text:
+            i = text.index(tag) + len(tag)
+            return text[:i] + "\n\n" + SCOTTSDALE_FOLLOW_TEXT + text[i:]
+    return text.rstrip() + "\n\n" + SCOTTSDALE_FOLLOW_TEXT + "\n"
+
+
+def scottsdale_confirmation_email(first_name, venue_name, dates_iso,
+                                  last_name=None, female_count=None, male_count=None,
+                                  full_name=None):
+    """Scottsdale confirmation with the @th3partyplug follow line (Tom, Dec 29 2026).
+    Covers Playmaker and GuestlistGo (GuestlistGo rebrands this same email)."""
+    subj, text, html = _scottsdale_confirmation_email_base(
+        first_name, venue_name, dates_iso, last_name=last_name,
+        female_count=female_count, male_count=male_count, full_name=full_name)
+    # Tom, Dec 29 2026: directly under the venue box, before "Your nights".
+    marker = "<!-- Nights -->"
+    return subj, _add_scottsdale_follow_text(text, venue_name), _add_scottsdale_follow_html(html, marker)
 
 PROMOTER_SLACK_INVITE = (
     "https://join.slack.com/t/playmakerente-frr3522/shared_invite/"
