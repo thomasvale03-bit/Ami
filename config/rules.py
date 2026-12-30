@@ -300,6 +300,7 @@ VENUE_SCHEDULE = {
     "Marquee Nightclub": {
         "status": "verified",
         "days": ["Monday", "Wednesday", "Friday", "Saturday"],
+        "open_dates": ["2026-12-31"],  # NYE Thursday (DJ Pauly D, Tom Dec 30 2026)
         "doors": "10:30 PM",
         "closes": "4:00 AM",
     },
@@ -427,6 +428,8 @@ def _scheduled_open(venue, date_obj):
     if entry.get("status") != "verified" or not entry.get("days"):
         return None
     day = date_obj.isoformat() if hasattr(date_obj, "isoformat") else str(date_obj)
+    if day in (entry.get("open_dates") or ()):
+        return True
     until = entry.get("until")
     if until and day > until:
         return False
@@ -810,10 +813,17 @@ def date_tickets_only_map():
             if not isinstance(v, str) or not v.strip():
                 continue
             applies.append(normalize_venue_name(v) or v.strip())
+        excluded = []
+        for v in (spec.get("excluded_venues") or []):
+            if not isinstance(v, str) or not v.strip():
+                continue
+            excluded.append(normalize_venue_name(v) or v.strip())
         if parsed:
             entry = {"tickets": parsed}
             if applies:
                 entry["requested_venues"] = applies
+            if excluded:
+                entry["excluded_venues"] = excluded
             out[key] = entry
             continue
         if not url.startswith("https://"):
@@ -823,6 +833,8 @@ def date_tickets_only_map():
             entry["venue"] = name
         if applies:
             entry["requested_venues"] = applies
+        if excluded:
+            entry["excluded_venues"] = excluded
         out[key] = entry
     return out
 
@@ -842,6 +854,7 @@ def date_tickets_only(date_obj, requested_venue=None):
     if not policy:
         return None
     applies = policy.get("requested_venues") or []
+    excluded = policy.get("excluded_venues") or []
     if requested_venue:
         if is_scottsdale(requested_venue):
             return None
@@ -849,6 +862,8 @@ def date_tickets_only(date_obj, requested_venue=None):
         if not (is_known_vegas_venue(canon) or is_open_venue_placeholder(requested_venue)):
             return None
         if applies and canon not in applies:
+            return None
+        if excluded and canon in excluded:
             return None
     elif applies:
         # Venue-scoped night: do not treat the whole date as tickets-only

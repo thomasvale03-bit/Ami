@@ -253,14 +253,21 @@ def test_later_omnia_dec26_tickets_email_does_not_resend_dec25(tmp_path):
 
 def test_dec31_vegas_is_tickets_only_with_every_event_tom_is_selling():
     d = date(2026, 12, 31)
-    for venue in ("OMNIA Nightclub", "Hakkasan Nightclub", "Marquee Nightclub",
+    # Tom (Dec 30 2026): Hakkasan, Marquee Nightclub, and TAO Nightclub NYE
+    # guest lists are open; OMNIA and every other Vegas club stay tickets-only.
+    for open_venue in ("Hakkasan Nightclub", "Marquee Nightclub", "TAO Nightclub"):
+        assert rules.date_tickets_only(d, open_venue) is None
+    for venue in ("OMNIA Nightclub", "OMNIA Dayclub",
                   "JEWEL Nightclub", "LIV Nightclub", "XS Nightclub",
-                  "TAO Nightclub", "Drai's After Hours", "Marquee Dayclub"):
+                  "Drai's After Hours", "Marquee Dayclub"):
         policy = rules.date_tickets_only(d, venue)
         assert policy is not None
         assert not policy.get("url")
         tickets = policy["tickets"]
         assert [(t["label"], t["url"]) for t in tickets] == DEC31_TICKETS
+    # Date-wide check (no requested_venue) still returns policy so Marquee
+    # Dayclub add-on is not auto-booked on NYE.
+    assert rules.date_tickets_only(d) is not None
     assert rules.date_tickets_only(d, "Riot House") is None
     assert rules.date_tickets_only(d, "El Hefe") is None
     # Neighboring nights are unchanged (Dec 25 stays Marquee tickets).
@@ -334,7 +341,7 @@ def test_mixed_dec25_and_nye_email_includes_both_links():
 def test_worker_sends_tickets_email_and_completes_dec31_only(tmp_path):
     s, api, worker = make(tmp_path, tao=FakeTao(posted=True, dayclubs=True))
     s.enqueue("a", raw(start_date="2026-12-31", end_date="2026-12-31",
-                       venues=["Hakkasan Nightclub"]), 1)
+                       venues=["OMNIA Nightclub"]), 1)
     result = worker.run_once()
     assert result["status"] == "done", result
     assert s.get("a")["state"] == "done"
@@ -368,3 +375,18 @@ def test_worker_skips_dec31_and_retries_other_nights(tmp_path):
     for _label, url in DEC31_TICKETS:
         assert url in ticket_mails[0]["text"]
     assert "tickets at" not in ticket_mails[0]["subject"].lower()
+
+
+@pytest.mark.parametrize("venue", ["Hakkasan Nightclub", "Marquee Nightclub", "TAO Nightclub"])
+def test_worker_books_dec31_open_guest_lists_without_mdc(tmp_path, venue):
+    s, api, worker = make(tmp_path, tao=FakeTao(posted=True, dayclubs=True))
+    s.enqueue("a", raw(start_date="2026-12-31", end_date="2026-12-31",
+                       venues=[venue]), 1)
+    result = worker.run_once()
+    assert result["status"] == "done", result
+    assert s.get("a")["state"] == "done"
+    assert list(worker.tao.submits) == [(f"Guest List - {venue}", False)]
+    ev = s.get("a")["metadata"]["evidence"]
+    assert len(ev["bookings"]) == 1
+    assert ev["bookings"][0]["venue"] == venue
+    assert not ev.get("tickets_only")

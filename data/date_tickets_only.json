@@ -11,6 +11,11 @@
     ]
   },
   "2026-12-31": {
+    "excluded_venues": [
+      "Hakkasan Nightclub",
+      "Marquee Nightclub",
+      "TAO Nightclub"
+    ],
     "tickets": [
       {
         "venue": "OMNIA Nightclub",
