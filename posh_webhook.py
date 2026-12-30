@@ -1327,10 +1327,10 @@ def _website_plan(p):
     if len(out) > WEBSITE_MAX_NIGHTS:
         return {}, "nightly plan too long"
     names = {v for vs in out.values() for v in vs}
-    door = sorted(names & WEBSITE_DOOR_VENUES)
-    if door and len(names) > 1:
-        # ZOUK / Ghostbar are confirmation-email only (no booking platform): own request.
-        return {}, f"{door[0]} must be its own request"
+    # Multi-club website requests (Dec 30 2026) may include ZOUK / Ghostbar next
+    # to other clubs. They are accepted here and split into their own request
+    # by _split_website_groups before delivery, so each door venue still gets
+    # its own door confirmation.
     return out, None
 
 
@@ -1462,9 +1462,55 @@ def _deliver_website(intake, clean):
             log.exception("on_accept callback failed")
 
 
+def _accept_website_clean(intake, clean, payload, _sleep):
+    """Deliver one validated (possibly split) website request. Caller holds intake._lock."""
+    import gmail_client
+    key = _website_key(clean)
+    if key in intake._seen:
+        return 200, "duplicate (this run)"
+    if intake.dry_run:
+        intake._seen.add(key)
+        log.info("[dry run] would add website signup %s:\n%s", key, to_website_text(clean))
+        return 200, "dry run"
+    if _delivered(key):
+        intake._seen.add(key)
+        return 200, "duplicate"
+    path = os.path.join(pending_dir(), _pending_name(key))
+    if os.path.exists(path):
+        return 200, "queued (pending)"
+    for i, delay in enumerate((0.0,) + WEBSITE_RETRY_DELAYS):
+        if delay:
+            _sleep(delay)
+        try:
+            _deliver_website(intake, clean)
+            return 200, "queued"
+        except Exception as e:
+            if not gmail_client.is_rate_limited(e):
+                raise
+            log.warning("Website form: Gmail rate limited (%d/%d) for %s", i + 1, len(WEBSITE_RETRY_DELAYS) + 1, key)
+    with open(path + ".tmp", "w") as fh:
+        json.dump({"key": list(key), "payload": payload, "saved": datetime.now(timezone.utc).isoformat(),
+                   "clean_ref": clean.get("ref") or ""}, fh)
+    os.replace(path + ".tmp", path)
+    log.warning("Website form: saved %s for retry (Gmail rate limited)", key)
+    return 200, "queued (pending)"
+
+
+def _combine_results(results):
+    """One HTTP answer for a request delivered as several group requests."""
+    if len(results) == 1:
+        return results[0]
+    codes = [c for c, _ in results]
+    texts = [t for _, t in results]
+    if any(t == "queued" for t in texts):
+        return 200, "queued"
+    if any("pending" in t for t in texts):
+        return 200, "queued (pending)"
+    return max(codes), texts[0]
+
+
 def accept_website(intake, payload, _sleep=None):
     import time
-    import gmail_client
     _sleep = _sleep or time.sleep
     clean, err = validate_website(payload)
     if err:
@@ -1480,35 +1526,17 @@ def accept_website(intake, payload, _sleep=None):
         if receipt:
             queue_service.finish_intake(receipt, code, text)
         return code, text
-    key = _website_key(clean)
     with intake._lock:
-        if key in intake._seen:
-            return _result(200, "duplicate (this run)")
-        if intake.dry_run:
-            intake._seen.add(key)
-            log.info("[dry run] would add website signup %s:\n%s", key, to_website_text(clean))
-            return _result(200, "dry run")
-        if _delivered(key):
-            intake._seen.add(key)
-            return _result(200, "duplicate")
-        path = os.path.join(pending_dir(), _pending_name(key))
-        if os.path.exists(path):
-            return _result(200, "queued (pending)")
-        for i, delay in enumerate((0.0,) + WEBSITE_RETRY_DELAYS):
-            if delay:
-                _sleep(delay)
-            try:
-                _deliver_website(intake, clean)
-                return _result(200, "queued")
-            except Exception as e:
-                if not gmail_client.is_rate_limited(e):
-                    raise
-                log.warning("Website form: Gmail rate limited (%d/%d) for %s", i + 1, len(WEBSITE_RETRY_DELAYS) + 1, key)
-        with open(path + ".tmp", "w") as fh:
-            json.dump({"key": list(key), "payload": payload, "saved": datetime.now(timezone.utc).isoformat()}, fh)
-        os.replace(path + ".tmp", path)
-        log.warning("Website form: saved %s for retry (Gmail rate limited)", key)
-        return _result(200, "queued (pending)")
+        fp = _multi_club_copy_key(clean, payload)
+        if fp and (_copy_seen(fp) or _pending_has_copy(fp)):
+            log.info("Website form: multi-club copy %s already received; not queued again", clean.get("ref"))
+            return _result(200, "duplicate (multi-club copy)")
+        parts = _split_website_groups(clean)
+        results = [_accept_website_clean(intake, part, payload, _sleep) for part in parts]
+        if fp and any(c < 300 for c, _ in results):
+            _mark_copy(fp)
+        return _result(*_combine_results(results))
+
 
 NON_PENDING_FILES = {"jobs.json"}
 _warned_pending = set()
@@ -1565,14 +1593,20 @@ def retry_pending_website(intake):
                     log.error("Website form: dropping invalid pending %s: %s", name, err)
                     os.remove(path)
                     continue
-                key = _website_key(clean)
-                if key in intake._seen or _delivered(key):
+                parts = _split_website_groups(clean)
+                want = item.get("clean_ref")
+                if len(parts) > 1 and want is not None:
+                    parts = [c for c in parts if (c.get("ref") or "") == want] or parts
+                keys = [_website_key(c) for c in parts]
+                if all(k in intake._seen or _delivered(k) for k in keys):
                     os.remove(path)
                     continue
-                _deliver_website(intake, clean)
+                for c, k in zip(parts, keys):
+                    if not (k in intake._seen or _delivered(k)):
+                        _deliver_website(intake, c)
                 os.remove(path)
                 done += 1
-                log.info("Website form: delivered pending %s", key)
+                log.info("Website form: delivered pending %s", keys)
             except Exception as e:
                 left += 1
                 if gmail_client.is_rate_limited(e):
@@ -2024,3 +2058,120 @@ def serve(intake, port=None, host="0.0.0.0", store=None):
              server.server_address[1],
              "" if expected_token() else " - POSH_WEBHOOK_TOKEN not set, every webhook will be rejected")
     return server
+
+
+# --- Multi-club website requests (Dec 30 2026) -------------------------------
+# Playmaker / GuestlistGo now send nights: [{date, venue}] (one entry per
+# date+club). Intake already turns that into the request's nightly plan, so one
+# job books every planned pair and the guest gets one confirmation.
+# Two wrinkles handled here:
+#  * Playmaker's $5 admin-fee flow (and the old Airo chat path) forwards one
+#    copy per selected club, each carrying the FULL nights list, with refs
+#    "<ref>-0", "<ref>-1", ... Only the first copy is delivered.
+#  * ZOUK / Ghostbar (door confirmation) and Drai's (Speakeasy) cannot share a
+#    job with other clubs (queue policy holds mixed jobs, and the door/Drai's
+#    confirmation would replace the normal one), so a mixed plan is split into
+#    one request per such group; each group keeps its own nights.
+_SPLIT_REF_RE = re.compile(r"^(?P<base>.+)-(?P<idx>\d{1,2})$")
+MULTI_CLUB_COPY_WINDOW = 2 * 3600
+
+
+def _website_group(venue):
+    from config import rules
+    if rules.is_zouk(venue):
+        return "zouk"
+    if rules.is_ghostbar(venue):
+        return "ghostbar"
+    if rules.is_drais(venue):
+        return "drais"
+    return "main"
+
+
+def _split_website_groups(clean):
+    """[clean] or one clean per venue group when a plan mixes door/Drai's clubs
+    with other clubs."""
+    plan = clean.get("plan") or {}
+    if not plan:
+        return [clean]
+    groups = {}
+    for day in sorted(plan):
+        for v in plan[day]:
+            groups.setdefault(_website_group(v), {}).setdefault(day, []).append(v)
+    if len(groups) <= 1:
+        return [clean]
+    out = []
+    for g in ("main", "drais", "zouk", "ghostbar"):
+        sub = groups.get(g)
+        if not sub:
+            continue
+        days = sorted(sub)
+        venues = plan_venues_list(sub)
+        first = sub[days[0]][0]
+        c = dict(clean, plan=sub, venues=venues, venue=first, event=f"{first} | Guest List",
+                 night=datetime.strptime(days[0], "%Y-%m-%d").date(),
+                 end=datetime.strptime(days[-1], "%Y-%m-%d").date())
+        if clean.get("ref"):
+            c["ref"] = f"{clean['ref']}-{g}"
+        out.append(c)
+    return out
+
+
+def _multi_club_copy_key(clean, payload):
+    """Fingerprint of a split copy of a multi-club request, or None.
+
+    Only refs ending in "-<n>" (the per-club copies) qualify, and only when the
+    request's nights name more than one club."""
+    m = _SPLIT_REF_RE.match(str(clean.get("ref") or ""))
+    if not m:
+        return None
+    plan = clean.get("plan") or {}
+    if len({v for vs in plan.values() for v in vs}) < 2:
+        return None
+    return "|".join(["multiclub", clean["email"], m.group("base"), _format_plan(plan)])
+
+
+def _copies_path():
+    return os.path.join(pending_dir(), "multiclub_copies.txt")
+
+
+def _copy_seen(fp, now=None):
+    now = now or datetime.now(timezone.utc).timestamp()
+    try:
+        with open(_copies_path()) as fh:
+            for line in fh:
+                key, _, ts = line.rstrip("\n").rpartition("|")
+                try:
+                    if key == fp and now - float(ts) < MULTI_CLUB_COPY_WINDOW:
+                        return True
+                except ValueError:
+                    continue
+    except FileNotFoundError:
+        pass
+    return False
+
+
+def _mark_copy(fp):
+    try:
+        with open(_copies_path(), "a") as fh:
+            fh.write(f"{fp}|{datetime.now(timezone.utc).timestamp():.0f}\n")
+    except OSError:
+        log.exception("Website form: could not record multi-club copy %s", fp)
+
+
+def _pending_has_copy(fp):
+    d = pending_dir()
+    for name in os.listdir(d):
+        if not name.endswith(".json") or name in NON_PENDING_FILES:
+            continue
+        try:
+            with open(os.path.join(d, name)) as fh:
+                item = json.load(fh)
+            raw = item.get("payload") if isinstance(item, dict) else None
+            if not isinstance(raw, dict):
+                continue
+            other, err = validate_website(raw)
+            if not err and _multi_club_copy_key(other, raw) == fp:
+                return True
+        except Exception:  # noqa: BLE001 - unreadable pending file: ignore
+            continue
+    return False

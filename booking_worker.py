@@ -1053,6 +1053,11 @@ class Worker:
                         [job["ref"], parent_ref], venue, night, out)
                 else:
                     existing = self._existing_night_booking(job["ref"], night, out)
+                    if existing and self._planned_other_nightclub(raw, venue, night, existing):
+                        # Multi-club nightly plan (Dec 30 2026): the guest asked for
+                        # this club AND another nightclub on the same date, so a
+                        # different club already booked that night does not fill it.
+                        existing = None
                 if existing and rules.is_nightclub((existing.get("record") or {}).get("venue")):
                     if add:
                         ev = (existing.get("record") or {}).get("venue")
@@ -1205,6 +1210,31 @@ class Worker:
                     continue  # not open / not bookable that day; skip
                 raise
             out.append(item)
+
+    @staticmethod
+    def _planned_other_nightclub(raw, venue, night, existing):
+        """True when the job's nightly plan asks for `venue` on `night` and the
+        existing nightclub booking that night is a different club that the plan
+        also asks for on that same night (guest picked several clubs)."""
+        from config import rules
+        import request_plan
+        if not (raw or {}).get("itinerary"):
+            return False
+        try:
+            pairs = set(request_plan.requested_pairs(raw))
+        except (KeyError, TypeError, ValueError):
+            return False
+        venue = rules.normalize_venue_name(venue)
+        if (venue, night) not in pairs:
+            return False
+        ev = rules.normalize_venue_name((existing.get("record") or {}).get("venue"))
+        if not ev or ev == venue:
+            return False
+        origin = (existing.get("meta") or {}).get("fallback_from") or (existing.get("record") or {}).get("fallback_from")
+        if origin and rules.normalize_venue_name(origin) == venue:
+            return False  # this club already fell back to that other club
+        same_night = {v for v, n in pairs if n == night and rules.is_nightclub(v)}
+        return ev in same_night and len(same_night) > 1
 
     def _existing_night_booking(self, ref, night, booked):
         """Reuse a verified nightclub booking already made for this job on this

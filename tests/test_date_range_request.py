@@ -65,12 +65,12 @@ def test_plan_validation_errors():
     assert pw.validate_website(trip_payload(nights=[{"date": _days(10), "venue": "Nowhere"}]))[1] == "bad nightly plan venue"
     # Ghostbar is confirmation-email only like ZOUK (Nov 24 2026): fine alone, never mixed.
     assert pw.validate_website(trip_payload(nights=[{"date": _days(10), "venue": "Ghostbar"}]))[1] is None
+    # Multi-club requests (Dec 30 2026): mixed Ghostbar / ZOUK plans are accepted
+    # and split into their own request at delivery (test_multi_club_nights.py).
     assert pw.validate_website(trip_payload(nights=[{"date": _days(10), "venue": "Ghostbar"},
-                                                    {"date": _days(11), "venue": "Hakkasan"}]))[1] == \
-        "Ghostbar must be its own request"
+                                                    {"date": _days(11), "venue": "Hakkasan"}]))[1] is None
     assert pw.validate_website(trip_payload(nights=[{"date": _days(10), "venue": "ZOUK"},
-                                                    {"date": _days(11), "venue": "Hakkasan"}]))[1] == \
-        "ZOUK must be its own request"
+                                                    {"date": _days(11), "venue": "Hakkasan"}]))[1] is None
     assert pw.validate_website(trip_payload(nights=[{"date": _days(10), "venue": "Hakkasan"},
                                                     {"date": _days(11), "venue": "Riot House"}]))[1] == \
         "nightly plan venues must all be in one city"
