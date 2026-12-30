@@ -578,7 +578,7 @@ def _ping_amyi(payload, key, night):
 
 # --- Branded send (POST /send-branded) -------------------------------------
 
-BRANDED_MAX_PER_HOUR = 20
+BRANDED_MAX_PER_HOUR = 120
 _branded_times = []
 _branded_lock = threading.Lock()
 
@@ -682,12 +682,6 @@ def send_branded(service, payload, _sleep=None):
     if email_suppression.is_suppressed(to):
         log.info("Branded send skipped for %s: previously rejected or bounced", to)
         return 422, {"sent": False, "rejected": True, "detail": "rejected address (suppressed; will not retry)"}
-    now = time.time()
-    with _branded_lock:
-        _branded_times[:] = [t for t in _branded_times if now - t < 3600]
-        if len(_branded_times) >= BRANDED_MAX_PER_HOUR:
-            return 429, "branded send limit reached, try later"
-        _branded_times.append(now)
     sender, from_name = branded_from(), None
     requested = (payload.get("from") or "").strip().lower()
     if requested == GUESTLISTGO_FROM:
@@ -716,8 +710,16 @@ def send_branded(service, payload, _sleep=None):
 
     if _gmail_call(lambda: gmail_client.already_sent(service, dedupe_q), _sleep=_sleep):
         return _duplicate()
+    now = time.time()
     with _branded_lock:
         dup = (to.lower(), subject) in _zoho_sent or (is_followup and (to.lower(), "__followup__") in _zoho_sent)
+        if not dup:
+            _branded_times[:] = [t for t in _branded_times if now - t < 3600]
+            if len(_branded_times) >= BRANDED_MAX_PER_HOUR:
+                log.warning("Branded send rate-limited (429) for %s: %d/%d in last hour",
+                            to, len(_branded_times), BRANDED_MAX_PER_HOUR)
+                return 429, "branded send limit reached, try later"
+            _branded_times.append(now)
     if dup:
         return _duplicate()
     if zoho_configured() and not from_name:

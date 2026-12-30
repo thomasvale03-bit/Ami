@@ -74,9 +74,17 @@ class SendBrandedTests(unittest.TestCase):
         self.assertEqual(len(g.sent), 1)
 
     def test_hourly_cap(self):
+        self.assertGreaterEqual(pw.BRANDED_MAX_PER_HOUR, 100)
         for i in range(pw.BRANDED_MAX_PER_HOUR):
             pw.send_branded(FakeGmail(), dict(PAYLOAD, to=f"g{i}@example.com"))
         self.assertEqual(pw.send_branded(FakeGmail(), PAYLOAD)[0], 429)
+
+    def test_duplicates_do_not_consume_hourly_cap(self):
+        for _ in range(pw.BRANDED_MAX_PER_HOUR + 5):
+            code, res = pw.send_branded(FakeGmail(existing=True), PAYLOAD)
+            self.assertEqual(code, 200)
+        self.assertEqual(len(pw._branded_times), 0)
+        self.assertEqual(pw.send_branded(FakeGmail(), PAYLOAD)[0], 200)
 
 
 class ServerTests(unittest.TestCase):

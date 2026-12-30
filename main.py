@@ -83,6 +83,7 @@ def _send_branded_or_gmail(service, message_id, to, subject, text, html, dedupe_
             return True
         if code == 200 and isinstance(res, str) and "duplicate" in res.lower():
             return True
+        log.warning("send_branded returned %s for %s (%s): %s", code, to, subject, res)
         return False
     # send_once returns False when the dedupe query already matches Sent.
     if gmail_client.send_once(
