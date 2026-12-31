@@ -54,7 +54,7 @@ def test_xs_confirmation_shows_terms_in_wynn_section(tmp_path, monkeypatch):
     assert worker.run_once()["status"] == "done"
     g = api.sent[0]
     assert "XS guest list terms:" in g["text"]
-    assert "F - ladies free until 2am\nM - guys free until 1am\nDrinks - open bar until 11pm" in g["text"]
+    assert "F - ladies: no cover until 2am\nM - guys: no cover until 1am\nDrinks - open bar until 11pm" in g["text"]
     html = g["html"]
     assert "XS GUEST LIST TERMS" in html and "TEST NIGHT" in html
     assert html.index("Your Wynn Resorts app reservation") < html.index("XS GUEST LIST TERMS")

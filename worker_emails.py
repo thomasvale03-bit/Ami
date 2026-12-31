@@ -12,6 +12,7 @@ import html as _html
 
 from templates import html_emails
 from templates.emails import CAPACITY_LINE
+from templates import cover_wording
 
 TEAM_TO = rules.PLAYMAKER_EMAIL
 # Never route guest-list mail to these (Thomas, Nov 8 2026: no Jarvis).
@@ -277,16 +278,16 @@ def _ticket_in_banner_html(compact=False):
     bar = "4px" if compact else "6px"
     inner = (
         f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
-        f'bgcolor="#1a1508" style="background-color:#1a1508;background-image:linear-gradient(#1a1508,#1a1508);'
-        f'border:{border} solid #D4AF37;border-radius:10px;">\n'
-        f'        <tr><td height="{bar}" bgcolor="#D4AF37" style="height:{bar};line-height:{bar};font-size:0;'
-        f'background-color:#D4AF37;background-image:linear-gradient(#D4AF37,#F7DD72,#D4AF37);'
+        f'bgcolor="#19191C" style="background-color:#19191C;background-image:linear-gradient(#19191C,#19191C);'
+        f'border:{border} solid #D40A2C;border-radius:10px;">\n'
+        f'        <tr><td height="{bar}" bgcolor="#A50019" style="height:{bar};line-height:{bar};font-size:0;'
+        f'background-color:#A50019;background-image:#A50019;'
         f'border-radius:7px 7px 0 0;">&nbsp;</td></tr>\n'
-        f'        <tr><td align="center" bgcolor="#1a1508" style="padding:{pad};background-color:#1a1508;'
-        f'background-image:linear-gradient(#1a1508,#1a1508);">\n'
+        f'        <tr><td align="center" bgcolor="#19191C" style="padding:{pad};background-color:#19191C;'
+        f'background-image:linear-gradient(#19191C,#19191C);">\n'
         f'          <p style="margin:0 0 8px 0;font-family:\'Inter\',Helvetica,Arial,sans-serif;'
         f'font-size:{kicker_size};line-height:16px;letter-spacing:3px;text-transform:uppercase;'
-        f'color:#D4AF37;font-weight:700;">This email is your ticket</p>\n'
+        f'color:#D40A2C;font-weight:700;">This email is your ticket</p>\n'
         f'          <p style="margin:0;font-family:\'Inter\',Helvetica,Arial,sans-serif;font-size:{line_size};'
         f'line-height:{line_height};color:#FFFFFF;font-weight:700;">{TICKET_IN_EMOJI} {e(TICKET_IN_LINE)}</p>\n'
         f'        </td></tr>\n'
@@ -334,7 +335,7 @@ def _liv_html(bookings, rules=None):
     p = ('<p style="margin:0 0 4px 0;font-family:\'Inter\',Helvetica,Arial,sans-serif;font-size:15px;'
          'line-height:23px;color:#E6E6E6;">{}</p>')
     gold = ('<p style="margin:18px 0 8px 0;font-family:\'Inter\',Helvetica,Arial,sans-serif;font-size:13px;'
-            'letter-spacing:2px;color:#D4AF37;font-weight:700;">{}</p>')
+            'letter-spacing:2px;color:#D40A2C;font-weight:700;">{}</p>')
     parts = [
         '<p style="margin:0 0 2px 0;font-family:\'Playfair Display\',Georgia,serif;font-size:22px;line-height:28px;'
         f'color:#FFFFFF;font-weight:700;">{e(LIV_TOP[0])}</p>',
@@ -361,7 +362,7 @@ def _liv_html(bookings, rules=None):
             '    <tr><td bgcolor="#000000" class="px bg-card" style="background-color:#000000;background-image:'
             'linear-gradient(#000000,#000000);padding:30px 40px 0 40px;">\n'
             '      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
-            'style="background-color:#141414;border-left:3px solid #D4AF37;border-radius:6px;">'
+            'style="background-color:#19191C;border-left:3px solid #D40A2C;border-radius:6px;">'
             '<tr><td style="padding:20px 22px;">\n      ' + body + '\n      </td></tr></table>\n    </td></tr>\n\n')
 
 
@@ -425,9 +426,9 @@ def _wynn_html(bookings, email=None, rules=None):
         steps.append(
             '        <tr>\n'
             '          <td width="44" valign="top" style="padding:0 14px 18px 0;"><table role="presentation" '
-            'cellpadding="0" cellspacing="0" border="0"><tr><td align="center" width="32" height="32" bgcolor="#D4AF37" '
+            'cellpadding="0" cellspacing="0" border="0"><tr><td align="center" width="32" height="32" bgcolor="#A50019" '
             'style="width:32px;height:32px;border-radius:16px;font-family:\'Inter\',Helvetica,Arial,sans-serif;'
-            f'font-size:15px;font-weight:700;color:#0d0d0d;">{i}</td></tr></table></td>\n'
+            f'font-size:15px;font-weight:700;color:#F2EFEB;">{i}</td></tr></table></td>\n'
             '          <td valign="top" style="padding:4px 0 18px 0;font-family:\'Inter\',Helvetica,Arial,sans-serif;'
             f'font-size:15px;line-height:23px;color:#E6E6E6;"><strong style="color:#FFFFFF;">{_html.escape(head)}</strong>'
             f'<br>{_html.escape(body)}</td>\n'
@@ -445,7 +446,7 @@ def _xs_terms_html(terms):
     p = ('<p style="margin:0 0 4px 0;font-family:\'Inter\',Helvetica,Arial,sans-serif;font-size:15px;'
          'line-height:23px;color:#E6E6E6;">{}</p>')
     parts = ['<p style="margin:0 0 6px 0;font-family:\'Inter\',Helvetica,Arial,sans-serif;font-size:13px;'
-             'letter-spacing:2px;color:#D4AF37;font-weight:700;">XS GUEST LIST TERMS</p>']
+             'letter-spacing:2px;color:#D40A2C;font-weight:700;">XS GUEST LIST TERMS</p>']
     for block in terms:
         parts.append('<p style="margin:10px 0 2px 0;font-family:\'Inter\',Helvetica,Arial,sans-serif;'
                      f'font-size:15px;color:#FFFFFF;"><strong>{e(block[0])}</strong></p>')
@@ -454,7 +455,7 @@ def _xs_terms_html(terms):
             '    <tr><td bgcolor="#000000" class="px bg-card" style="background-color:#000000;background-image:'
             'linear-gradient(#000000,#000000);padding:12px 40px 0 40px;">\n'
             '      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
-            'style="background-color:#141414;border-left:3px solid #D4AF37;border-radius:6px;">'
+            'style="background-color:#19191C;border-left:3px solid #D40A2C;border-radius:6px;">'
             '<tr><td style="padding:20px 22px;">\n      ' + "\n      ".join(parts)
             + '\n      </td></tr></table>\n    </td></tr>\n\n')
 
@@ -492,7 +493,7 @@ def _urvenue_html(page, bookings, email=None, rules=None):
 
 
 TAO_LABEL = ('<p style="margin:12px 0 0 0;font-family:\'Inter\',Helvetica,Arial,sans-serif;font-size:13px;'
-             'letter-spacing:2px;text-transform:uppercase;color:#D4AF37;font-weight:700;">For {names}</p>')
+             'letter-spacing:2px;text-transform:uppercase;color:#D40A2C;font-weight:700;">For {names}</p>')
 
 
 def _label_tao_steps(page, venues):
@@ -687,6 +688,7 @@ def guest_email(request, bookings, update=False, pending=None, raw=None):
     # Thomas, Dec 3 2026: no team@ BCC on guest-list confirmation emails.
     payload = {"to": request["email"], "subject": subject, "text": text, "html": html,
                "dedupe_query": f'to:{request["email"]} subject:"{subject}"'}
+    payload = cover_wording.reword_payload(payload)  # Tom, Dec 31 2026: no free/comp wording
     if gg:
         return finish_guestlistgo_payload(payload)
     return payload
@@ -752,8 +754,8 @@ def team_email(ref, raw, request, bookings, update=False, pending=None):
         subject = update_subject(subject, bookings)
     html = "<pre style=\"font-family:Helvetica,Arial,sans-serif;white-space:pre-wrap\">" + \
         _html.escape(text) + "</pre>"
-    return {"to": TEAM_TO, "subject": subject, "text": text, "html": html,
-            "dedupe_query": f'to:{TEAM_TO} subject:"{subject}" "Amy Ref: {ref}"'}
+    return cover_wording.reword_payload({"to": TEAM_TO, "subject": subject, "text": text, "html": html,
+            "dedupe_query": f'to:{TEAM_TO} subject:"{subject}" "Amy Ref: {ref}"'})
 
 
 def _promoter_contact(raw):
@@ -776,8 +778,8 @@ def alert_email(ref, state, reason, raw):
     ])
     html = "<pre style=\"font-family:Helvetica,Arial,sans-serif;white-space:pre-wrap\">" + \
         _html.escape(text) + "</pre>"
-    return {"to": to, "subject": subject, "text": text, "html": html,
-            "dedupe_query": f'to:{to} subject:"{subject}"'}
+    return cover_wording.reword_payload({"to": to, "subject": subject, "text": text, "html": html,
+            "dedupe_query": f'to:{to} subject:"{subject}"'})
 
 
 def allowed_recipient(address):
@@ -806,17 +808,17 @@ Reduced cover after 3 AM
 At the door, tell them you're on the GuestlistGo guest list, and bring a valid 21+ photo ID.
 Your night. Your list."""
 
-DRAIS_GG_DETAILS = """<tr><td align="center" style="padding:0 32px 8px 32px;font-family:Inter,Helvetica,Arial,sans-serif;font-size:13px;letter-spacing:3px;color:#D4AF37;font-weight:800;background-color:#000000;" bgcolor="#000000">&#9660; SHOW THIS AT THE DOOR &#9660;</td></tr>
+DRAIS_GG_DETAILS = """<tr><td align="center" style="padding:0 32px 8px 32px;font-family:Inter,Helvetica,Arial,sans-serif;font-size:13px;letter-spacing:3px;color:#D40A2C;font-weight:800;background-color:#000000;" bgcolor="#000000">&#9660; SHOW THIS AT THE DOOR &#9660;</td></tr>
 <tr><td style="padding:0 32px 24px 32px;background-color:#000000;background-image:linear-gradient(#000000,#000000);" bgcolor="#000000">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:3px solid #D4AF37;border-radius:10px;background-color:#111111;background-image:linear-gradient(#111111,#111111);" bgcolor="#111111">
-<tr><td style="padding:22px 24px;font-family:Inter,Helvetica,Arial,sans-serif;color:#F5F5F5;font-size:15px;line-height:24px;">
-<p style="margin:0 0 14px 0;font-family:'Playfair Display',Georgia,serif;font-size:28px;line-height:34px;color:#D4AF37;font-weight:800;letter-spacing:2px;">GUESTLISTGO GUEST LIST</p>
-<p style="margin:0 0 10px 0;"><strong style="color:#D4AF37;">Drai&rsquo;s After Hours</strong> @ Vanderpump Hotel &middot; Doors open at 1 AM</p>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:3px solid #D40A2C;border-radius:10px;background-color:#19191C;background-image:linear-gradient(#19191C,#19191C);" bgcolor="#19191C">
+<tr><td style="padding:22px 24px;font-family:Inter,Helvetica,Arial,sans-serif;color:#F2EFEB;font-size:15px;line-height:24px;">
+<p style="margin:0 0 14px 0;font-family:'Playfair Display',Georgia,serif;font-size:28px;line-height:34px;color:#D40A2C;font-weight:800;letter-spacing:2px;">GUESTLISTGO GUEST LIST</p>
+<p style="margin:0 0 10px 0;"><strong style="color:#D40A2C;">Drai&rsquo;s After Hours</strong> @ Vanderpump Hotel &middot; Doors open at 1 AM</p>
 <p style="margin:0;">&#127870; Free champagne for ladies, 1&ndash;2 AM</p>
 <p style="margin:0;">Ladies: <strong>FREE until 3 AM</strong></p>
 <p style="margin:0;">Guys: <strong>FREE until 3 AM</strong> with an even ratio (at least one girl per guy)</p>
 <p style="margin:0 0 14px 0;">Reduced cover after 3 AM</p>
-<p style="margin:0;">At the door, tell them you&rsquo;re on the <strong style="color:#D4AF37;">GuestlistGo guest list</strong>, and bring a valid 21+ photo ID.</p>
+<p style="margin:0;">At the door, tell them you&rsquo;re on the <strong style="color:#D40A2C;">GuestlistGo guest list</strong>, and bring a valid 21+ photo ID.</p>
 <p style="margin:12px 0 0 0;">Your night. Your list.</p>
 </td></tr></table>
 </td></tr>
@@ -844,7 +846,7 @@ def _apply_drais_nye_html(details, page, dates):
                    .replace("Reduced cover after 3 AM", "Reduced cover after 12 AM"))
         return details, page.replace("Follow the steps to grab your passes before you head out.",
                                      "NYE guest list hours: arrive between 10 PM and 12 AM.")
-    nye_line = ('<p style="margin:0 0 10px 0;"><strong style="color:#D4AF37;">NYE (Thu Dec 31):</strong> '
+    nye_line = ('<p style="margin:0 0 10px 0;"><strong style="color:#D40A2C;">NYE (Thu Dec 31):</strong> '
                 'Guest list 10 PM&ndash;12 AM (arrive before 12 AM; reduced cover after 12 AM)</p>')
     details = details.replace("<p style=\"margin:0 0 14px 0;\">Reduced cover after 3 AM</p>",
                               "<p style=\"margin:0 0 10px 0;\">Reduced cover after 3 AM</p>\n" + nye_line)
@@ -868,9 +870,10 @@ def _apply_drais_nye_text(text_block, dates):
 
 def _drais_html(first, nights, party, brand="playmaker", dates=(), update_note=None):
     page = html_emails.render_confirmation(first, nights, party, closed_note=update_note)
-    a, b = page.index("<!-- How to get passes -->"), page.index("<!-- Before you go -->")
     details = DRAIS_GG_DETAILS if brand == "guestlistgo" else html_emails._read("partials/drais_details.html")
     details, page = _apply_drais_nye_html(details, page, list(dates))
+    # Locate the section after text replacements, which can change the page length.
+    a, b = page.index("<!-- How to get passes -->"), page.index("<!-- Before you go -->")
     page = page[:a] + details + page[b:]
     if brand == "guestlistgo":
         return html_emails.apply_guestlistgo_chrome(page, venue_name="Drai's After Hours")
@@ -912,6 +915,7 @@ def drais_guest_email(request, bookings, raw=None, update=False):
     # Thomas, Dec 3 2026: no team@ BCC on "You're on the list:" guest emails.
     payload = {"to": request["email"], "subject": subject, "text": text, "html": html,
                "dedupe_query": f'to:{request["email"]} subject:"{subject}"'}
+    payload = cover_wording.reword_payload(payload)  # Tom, Dec 31 2026: no free/comp wording
     if gg:
         return finish_guestlistgo_payload(payload)
     return payload
@@ -939,8 +943,8 @@ def drais_team_email(ref, raw, request, bookings):
     label = date_label(request["start_date"], request["end_date"])
     subject = f"Signed up: {name} - Drai's AH {label} ({f}F {m}M)".replace(",", "")
     html = "<pre>" + _html.escape(text, quote=False) + "</pre>"
-    return {"to": TEAM_TO, "subject": subject, "text": text, "html": html,
-            "dedupe_query": f'to:{TEAM_TO} subject:"{subject}" "AMY ref: {ref}"'}
+    return cover_wording.reword_payload({"to": TEAM_TO, "subject": subject, "text": text, "html": html,
+            "dedupe_query": f'to:{TEAM_TO} subject:"{subject}" "AMY ref: {ref}"'})
 
 
 
@@ -1114,7 +1118,7 @@ def zouk_door_lines(request, raw, iso, brand="playmaker", rule=None):
 
 
 ZOUK_LIST_STYLE = ("font-family:'Playfair Display',Georgia,serif;font-size:34px;line-height:40px;"
-                   "color:#D4AF37;font-weight:800;letter-spacing:2px;")
+                   "color:#D40A2C;font-weight:800;letter-spacing:2px;")
 DOOR_LIST_STYLE = ZOUK_LIST_STYLE
 
 
@@ -1127,14 +1131,14 @@ def _zouk_door_html(lines):
     door, line_note = top[blank[1] + 1:blank[2]], top[blank[2] + 1:]
     p = '<p style="margin:0;">{}</p>'
     out = ['<tr><td align="center" style="padding:26px 32px 8px 32px;font-family:Inter,Helvetica,Arial,sans-serif;'
-           'font-size:13px;letter-spacing:3px;color:#D4AF37;font-weight:800;background-color:#000000;" '
+           'font-size:13px;letter-spacing:3px;color:#D40A2C;font-weight:800;background-color:#000000;" '
            'bgcolor="#000000">&#9660; MUST SHOW THIS AT THE DOOR &#9660;</td></tr>',
            '<tr><td style="padding:0 32px 8px 32px;background-color:#000000;background-image:linear-gradient('
            '#000000,#000000);" bgcolor="#000000">',
            '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="border:3px '
-           'solid #D4AF37;border-radius:10px;background-color:#111111;background-image:linear-gradient(#111111,'
-           '#111111);" bgcolor="#111111">',
-           '<tr><td style="padding:22px 24px;font-family:Inter,Helvetica,Arial,sans-serif;color:#F5F5F5;'
+           'solid #D40A2C;border-radius:10px;background-color:#19191C;background-image:linear-gradient(#19191C,'
+           '#19191C);" bgcolor="#19191C">',
+           '<tr><td style="padding:22px 24px;font-family:Inter,Helvetica,Arial,sans-serif;color:#F2EFEB;'
            'font-size:15px;line-height:24px;">']
     if len(brand_lines) == 2:
         # Tom (Nov 24 2026, t1220u): THOMAS VALE'S LIST styled exactly like ACADEMY.
@@ -1142,13 +1146,13 @@ def _zouk_door_html(lines):
         out.append(f'<p style="margin:0 0 14px 0;{ZOUK_LIST_STYLE}">{e(brand_lines[1])}</p>')
     else:
         out.append('<p style="margin:0 0 14px 0;font-family:\'Playfair Display\',Georgia,serif;font-size:28px;'
-                   f'line-height:34px;color:#D4AF37;font-weight:800;letter-spacing:2px;">{e(brand_lines[0])}</p>')
-    out.append(f'<p style="margin:0;"><strong style="color:#D4AF37;">{e(venue_lines[0])}</strong> &middot; '
+                   f'line-height:34px;color:#D40A2C;font-weight:800;letter-spacing:2px;">{e(brand_lines[0])}</p>')
+    out.append(f'<p style="margin:0;"><strong style="color:#D40A2C;">{e(venue_lines[0])}</strong> &middot; '
                f'{e(venue_lines[1])}</p>')
     out.append(f'<p style="margin:0 0 12px 0;"><strong>{e(venue_lines[2])}</strong></p>')
     for x in door:
         if x.startswith("CONFIRMED on "):
-            out.append(f'<p style="margin:0;"><strong style="color:#D4AF37;">{e(x)}</strong></p>')
+            out.append(f'<p style="margin:0;"><strong style="color:#D40A2C;">{e(x)}</strong></p>')
         else:
             out.append(p.format(e(x)))
     out.append(f'<p style="margin:12px 0 0 0;">{e(" ".join(line_note))}</p>')
@@ -1224,7 +1228,7 @@ def door_guest_email(key, request, bookings, raw=None, pending=None):
     a = page.index("    <!-- How to get passes -->")
     if other:
         show = ('<tr><td class="px" style="padding:8px 40px 4px 40px;"><p style="margin:0;font-family:\'Inter\','
-                'Helvetica,Arial,sans-serif;font-size:15px;line-height:22px;color:#F5F5F5;font-weight:700;">'
+                'Helvetica,Arial,sans-serif;font-size:15px;line-height:22px;color:#F2EFEB;font-weight:700;">'
                 f'{_html.escape(SHOW_EMAIL)}</p></td></tr>\n')
         page = page[:a] + door + show + "\n" + page[a:]
     else:
@@ -1249,6 +1253,7 @@ def door_guest_email(key, request, bookings, raw=None, pending=None):
         raise ValueError(f"{short} email must not include phone numbers")
     payload = {"to": request["email"], "subject": subject, "text": text, "html": html,
                "dedupe_query": f'to:{request["email"]} subject:"{subject}"'}
+    payload = cover_wording.reword_payload(payload)  # Tom, Dec 31 2026: no free/comp wording
     if gg:
         return finish_guestlistgo_payload(payload)
     return payload
@@ -1320,8 +1325,8 @@ def door_team_email(key, ref, raw, request, bookings):
     subject = f"Add to {short} list: {name} - {short} {label} ({f}F {m}M)".replace(",", "").replace(";", "")
     html = "<pre style=\"font-family:Helvetica,Arial,sans-serif;white-space:pre-wrap\">" + \
         _html.escape(text, quote=False) + "</pre>"
-    return {"to": TEAM_TO, "subject": subject, "text": text, "html": html,
-            "dedupe_query": f'to:{TEAM_TO} subject:"{subject}" "AMY ref: {ref}"'}
+    return cover_wording.reword_payload({"to": TEAM_TO, "subject": subject, "text": text, "html": html,
+            "dedupe_query": f'to:{TEAM_TO} subject:"{subject}" "AMY ref: {ref}"'})
 
 
 def zouk_team_email(ref, raw, request, bookings):
@@ -1575,6 +1580,7 @@ def tickets_only_email(raw, request, items):
             raise ValueError("GuestlistGo tickets-only email must not mention Playmaker")
     payload = {"to": request["email"], "subject": subject, "text": text_body, "html": html,
                "dedupe_query": f'to:{request["email"]} subject:"{subject}"'}
+    payload = cover_wording.reword_payload(payload)  # Tom, Dec 31 2026: no free/comp wording
     if brand == "guestlistgo":
         return finish_guestlistgo_payload(payload, require_capacity=False)
     if request["email"].strip().lower() != TEAM_TO.lower():
@@ -1653,6 +1659,7 @@ def hold_email(ref, raw, request, held, update=False, booked=False):
             raise ValueError("GuestlistGo hold email must not mention Playmaker")
     payload = {"to": request["email"], "subject": subject, "text": text, "html": html,
                "dedupe_query": f'to:{request["email"]} subject:"{subject}"'}
+    payload = cover_wording.reword_payload(payload)  # Tom, Dec 31 2026: no free/comp wording
     if brand == "guestlistgo":
         # A hold that already booked nights states capacity. A pure hold does not.
         return finish_guestlistgo_payload(payload, require_capacity=bool(booked))

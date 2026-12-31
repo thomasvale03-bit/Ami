@@ -151,7 +151,7 @@ def test_open_zouk_night_sends_pme_door_confirmation_and_team_add_email(tmp_path
     assert guest["subject"] == "You're on the list: ZOUK Nightclub — Playmaker Entertainment (November 27)"
     for want in ("MUST SHOW THIS AT THE DOOR!", "THOMAS VALE'S LIST", "ACADEMY", "ZOUK Nightclub",
                  "Resorts World Las Vegas", "Friday 11/27 James Hype", "Doors open 10:30 PM (arrive 10 to 11 PM)",
-                 "Everyone: Complimentary entry until 1:30 AM", "Ladies: 1 free drink ticket before 1 AM",
+                 "Everyone: no-cover entry until 1:30 AM", "Ladies: 1 drink ticket before 1 AM",
                  "Guest list line is indoors by Redtail and can extend to the giant Sphere.",
                  "Show this email at the door with your ID.", "subject to capacity"):
         assert want in guest["text"], want
@@ -193,8 +193,8 @@ def test_no_rules_for_the_night_uses_toms_default_terms(tmp_path):
     s.enqueue("z", zraw(start_date="2026-12-04", end_date="2026-12-04", female_count="2", male_count="4"), NOW)
     assert worker.run_once()["status"] == "done"
     guest, team = api.sent
-    assert "Everyone free entry until 1:25 AM or earlier" in guest["text"]
-    assert "Everyone free entry until 1:25 AM or earlier" in guest["html"]
+    assert "Everyone: no-cover entry until 1:25 AM or earlier" in guest["text"]
+    assert "Everyone: no-cover entry until 1:25 AM or earlier" in guest["html"]
     assert "Friday 12/04\n" in guest["text"]
     _no_confirmation_block(guest)
     assert "no ZOUK rules on file for this night" in team["text"]

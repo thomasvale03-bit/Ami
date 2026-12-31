@@ -100,7 +100,7 @@ def test_playmaker_vegas_confirmation_is_unchanged():
     assert "info@playmakerentertainment.com" in mail["text"]
     assert mail["text"].rstrip().endswith("Playmaker Entertainment")
     assert "playmaker-lettering.png" in mail["html"]
-    assert "#D4AF37" in mail["html"]
+    assert "#D40A2C" in mail["html"]  # 2027 rebrand: crimson accents
     assert "gg-logo-512.png" not in mail["html"]
     assert "GUESTLIST" not in mail["html"]
     assert "@guestlistgo" not in mail["html"]
@@ -122,7 +122,7 @@ def test_drais_guestlistgo_drops_playmaker_and_playmaker_keeps_it():
     assert "Playmaker Entertainment" in pm["subject"]
     assert "PLAYMAKER ENTERTAINMENT" in pm["html"]
     assert "https://speakeasygo.com/ms/playmaker" in pm["text"]
-    assert "#D4AF37" in pm["html"]
+    assert "#D40A2C" in pm["html"]  # 2027 rebrand: crimson accents
     assert "gg-logo-512.png" not in pm["html"]
 
 

@@ -125,12 +125,12 @@ def test_open_night_sends_pme_door_confirmation_and_team_add_email(tmp_path):
     assert guest["subject"] == "You're on the list: Ghostbar Rooftop Lounge — Playmaker Entertainment (November 27)"
     for want in ("MUST SHOW THIS AT THE DOOR!", "THOMAS VALE'S LIST", "ACADEMY", "Ghostbar Rooftop Lounge",
                  "Palms Casino Resort", "Friday 11/27", "CONFIRMED on Thomas Vale's guest list", "9 PM to 1 AM",
-                 "All free", "Arrive early with your entire group; dress code will be enforced.",
+                 "No cover for all", "Arrive early with your entire group; dress code will be enforced.",
                  "Show this email at the door with your ID.", "subject to capacity"):
         assert want in guest["text"], want
     html = guest["html"]
     for want in ("MUST SHOW THIS AT THE DOOR", "CONFIRMED on Thomas Vale&#x27;s guest list", "9 PM to 1 AM",
-                 "All free", "dress code will be enforced", "subject to capacity", "Palms Casino Resort"):
+                 "No cover for all", "dress code will be enforced", "subject to capacity", "Palms Casino Resort"):
         assert want in html, want
     for body in (guest["text"], html):
         low = body.lower()
@@ -179,7 +179,7 @@ def test_night_rules_file_drives_event_terms_and_hours(tmp_path, isolated):
     s.enqueue("g", graw(), NOW)
     assert worker.run_once()["status"] == "done"
     guest, team = api.sent
-    for want in ("Friday 11/27 Rooftop Fridays", "10 PM to 2 AM", "Ladies: Free", "Guys: Free until 11 PM"):
+    for want in ("Friday 11/27 Rooftop Fridays", "10 PM to 2 AM", "Ladies: no cover", "Guys: no cover until 11 PM"):
         assert want in guest["text"], want
     assert "All free" not in guest["text"] and "internal only" not in _all_text(guest)
     assert "Date: Fri 2026-11-27 (Rooftop Fridays)" in team["text"] and "no Ghostbar rules" not in team["text"]
@@ -197,7 +197,7 @@ def test_guestlistgo_signup_is_guestlistgo_branded(tmp_path):
         assert bad not in body, bad
     assert not re.search(r"\bpme\b", body)
     for want in ("MUST SHOW THIS AT THE DOOR!", "GUESTLISTGO GUEST LIST", "CONFIRMED on the GuestlistGo guest list",
-                 "9 PM to 1 AM", "All free", "dress code will be enforced",
+                 "9 PM to 1 AM", "No cover for all", "dress code will be enforced",
                  "Show this email at the door with your ID.", "subject to capacity",
                  "Questions? Email info@guestlistgo.me"):
         assert want in guest["text"], want

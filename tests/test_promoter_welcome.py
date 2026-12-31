@@ -63,7 +63,7 @@ class PromoterWelcomeTemplateTests(unittest.TestCase):
             self.assertIn(part, html)
         self.assertIn("https://amy-production-1616.up.railway.app/brand/playmaker-lettering.png", html)
         self.assertNotIn("logo-email.jpg", html)
-        self.assertIn("#D4AF37", html)
+        self.assertIn("#D40A2C", html)
         self.assertIn("info@playmakerentertainment.com", html)
         self.assertIn("playmakerentertainment.com", html)
         self.assertNotIn("TEST:", html_emails.PROMOTER_WELCOME_SUBJECT)

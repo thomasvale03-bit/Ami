@@ -45,7 +45,7 @@ def test_team_email_night_lines_include_party_only_when_planned():
     ]
     plain = worker_emails.team_email("r1", {}, request, bookings)
     assert "(1F 0M)" not in plain["text"]
-    assert "Party: 2 female guests (free)" in plain["text"]
+    assert "Party: 2 female guests (no cover)" in plain["text"]
     raw = {"comments": "Party by night: 2026-11-21 1F 0M; 2026-11-22 2F 0M"}
     planned = worker_emails.team_email("r1", raw, request, bookings)
     assert "LAVO Party Brunch (1F 0M)" in planned["text"]

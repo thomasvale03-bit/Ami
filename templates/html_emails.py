@@ -7,6 +7,7 @@ import os
 from datetime import date
 
 from templates.emails import CAPACITY_LINE
+from templates import cover_wording
 
 DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "email")
 VIP_MIN_PARTY = 1  # VIP block on every confirmation (approved 2026-10-11)
@@ -74,7 +75,7 @@ def render_follow_up(first_name, optin_url="https://playmakerentertainment.com",
         v = _h.escape(scottsdale)
         for old, new in SCOTTSDALE_FOLLOW_UP_SWAPS:
             out = out.replace(old, new.format(venue=v))
-    return out
+    return cover_wording.reword(out)
 
 
 FALLBACK_NOTICE = ("Oh No, You Did Not Meet this Venue's GuestList Cut off. "
@@ -140,7 +141,7 @@ def concierge_confirmation_html(first_name, nights, size, drais=None):
             notes.append(f"{n['rerouted_from']}'s guest list was already closed for same-day "
                          f"sign-ups, so we moved you to {n['venue']}.")
     fb = [_short_date(n["date"]) for n in nights if n.get("fallback")]
-    return render_confirmation(first_name, rows, size, " ".join(notes) or None, fallback_nights=fb or None)
+    return cover_wording.reword(render_confirmation(first_name, rows, size, " ".join(notes) or None, fallback_nights=fb or None))
 
 
 def consolidated_confirmation_html(first_name, registrations, drais=None):
@@ -150,8 +151,8 @@ def consolidated_confirmation_html(first_name, registrations, drais=None):
     first = registrations[0]
     rows = [(_short_date(r["date"]), r["venue"], r.get("event")) for r in registrations]
     fb = list(dict.fromkeys(_short_date(r["date"]) for r in registrations if r.get("fallback")))
-    return render_confirmation(first_name, rows, party_size(first.get("female_count"), first.get("male_count")),
-                               fallback_nights=fb or None)
+    return cover_wording.reword(render_confirmation(first_name, rows, party_size(first.get("female_count"), first.get("male_count")),
+                               fallback_nights=fb or None))
 
 
 def _af_night(date_label):
@@ -214,7 +215,7 @@ def _party_info_row(label, value, last=False):
     )
     return (
         f"""        <tr>
-          <td class="stack" width="34%" valign="middle" style="padding:8px 10px {bottom} 0;font-family:'Inter',Helvetica,Arial,sans-serif;font-size:11px;line-height:16px;letter-spacing:1px;text-transform:uppercase;color:#D4AF37;font-weight:700;">{_h.escape(label)}</td>
+          <td class="stack" width="34%" valign="middle" style="padding:8px 10px {bottom} 0;font-family:'Inter',Helvetica,Arial,sans-serif;font-size:11px;line-height:16px;letter-spacing:1px;text-transform:uppercase;color:#D40A2C;font-weight:700;">{_h.escape(label)}</td>
           <td class="stack" valign="middle" style="padding:8px 0 {bottom} 0;{value_style}">{_h.escape(value)}</td>
         </tr>
 """
@@ -282,7 +283,7 @@ def _door_show_banner(terms_html=""):
     if terms_html:
         terms_row = (
             '        <tr><td align="center" style="padding:4px 22px 16px 22px;font-family:\'Inter\',Helvetica,Arial,sans-serif;'
-            'font-size:13px;line-height:20px;color:#0d0d0d;font-weight:500;text-align:center;">\n'
+            'font-size:13px;line-height:20px;color:#F2EFEB;font-weight:500;text-align:center;">\n'
             f"          {terms_html}\n"
             "        </td></tr>\n"
         )
@@ -292,11 +293,11 @@ def _door_show_banner(terms_html=""):
         disclaimer_pad = "0 22px 16px 22px"
     return f"""    <!-- Show this email at the door -->
     <tr><td class="px" style="padding:22px 40px 8px 40px;">
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#D4AF37" style="width:100%;background-color:#D4AF37;background-image:linear-gradient(#D4AF37,#D4AF37);border-radius:10px;">
-        <tr><td align="center" style="padding:16px 22px 4px 22px;font-family:'Inter',Helvetica,Arial,sans-serif;font-size:16px;line-height:22px;color:#0d0d0d;font-weight:700;letter-spacing:0.2px;text-align:center;">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#A50019" style="width:100%;background-color:#A50019;background-image:#A50019;border-radius:10px;">
+        <tr><td align="center" style="padding:16px 22px 4px 22px;font-family:'Inter',Helvetica,Arial,sans-serif;font-size:16px;line-height:22px;color:#F2EFEB;font-weight:700;letter-spacing:0.2px;text-align:center;">
           {DOOR_SHOW_LINE}
         </td></tr>
-        <tr><td align="center" style="padding:{disclaimer_pad};font-family:'Inter',Helvetica,Arial,sans-serif;font-size:13px;line-height:18px;color:#3a2a08;font-weight:500;text-align:center;">
+        <tr><td align="center" style="padding:{disclaimer_pad};font-family:'Inter',Helvetica,Arial,sans-serif;font-size:13px;line-height:18px;color:#F2EFEB;font-weight:500;text-align:center;">
           {DOOR_SHOW_DISCLAIMER}
         </td></tr>
 {terms_row}      </table>
@@ -312,7 +313,7 @@ def _how_to_get_in_steps(steps):
         rows.append(
             f"""        <tr>
           <td width="44" valign="top" style="padding:0 14px {bottom} 0;">
-            <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td align="center" width="32" height="32" bgcolor="#D4AF37" style="width:32px;height:32px;border-radius:16px;font-family:'Inter',Helvetica,Arial,sans-serif;font-size:15px;font-weight:700;color:#0d0d0d;">{i}</td></tr></table>
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td align="center" width="32" height="32" bgcolor="#A50019" style="width:32px;height:32px;border-radius:16px;font-family:'Inter',Helvetica,Arial,sans-serif;font-size:15px;font-weight:700;color:#F2EFEB;">{i}</td></tr></table>
           </td>
           <td valign="top" style="padding:4px 0 {bottom} 0;font-family:'Inter',Helvetica,Arial,sans-serif;font-size:15px;line-height:23px;color:#E6E6E6;">
             {step}
@@ -322,8 +323,8 @@ def _how_to_get_in_steps(steps):
     return (
         """    <!-- How to get in -->
     <tr><td bgcolor="#000000" class="px bg-card" style="background-color:#000000;background-image:linear-gradient(#000000,#000000);padding:30px 40px 0 40px;">
-      <h2 style="margin:0 0 6px 0;font-family:'Playfair Display',Georgia,serif;font-size:24px;line-height:30px;color:#F5F5F5;font-weight:700;">How to get in</h2>
-      <table role="presentation" width="60" cellpadding="0" cellspacing="0" border="0"><tr><td height="2" bgcolor="#D4AF37" style="height:2px;line-height:2px;font-size:0;">&nbsp;</td></tr></table>
+      <h2 style="margin:0 0 6px 0;font-family:'Playfair Display',Georgia,serif;font-size:24px;line-height:30px;color:#F2EFEB;font-weight:700;">How to get in</h2>
+      <table role="presentation" width="60" cellpadding="0" cellspacing="0" border="0"><tr><td height="2" bgcolor="#A50019" style="height:2px;line-height:2px;font-size:0;">&nbsp;</td></tr></table>
     </td></tr>
     <tr><td bgcolor="#000000" class="px bg-card" style="background-color:#000000;background-image:linear-gradient(#000000,#000000);padding:18px 40px 0 40px;">
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
@@ -340,8 +341,8 @@ def _how_to_get_in_steps(steps):
 def _how_to_get_in_note(html_body):
     return f"""    <!-- How to get in -->
     <tr><td bgcolor="#000000" class="px bg-card" style="background-color:#000000;background-image:linear-gradient(#000000,#000000);padding:30px 40px 0 40px;">
-      <h2 style="margin:0 0 6px 0;font-family:'Playfair Display',Georgia,serif;font-size:24px;line-height:30px;color:#F5F5F5;font-weight:700;">How to get in</h2>
-      <table role="presentation" width="60" cellpadding="0" cellspacing="0" border="0"><tr><td height="2" bgcolor="#D4AF37" style="height:2px;line-height:2px;font-size:0;">&nbsp;</td></tr></table>
+      <h2 style="margin:0 0 6px 0;font-family:'Playfair Display',Georgia,serif;font-size:24px;line-height:30px;color:#F2EFEB;font-weight:700;">How to get in</h2>
+      <table role="presentation" width="60" cellpadding="0" cellspacing="0" border="0"><tr><td height="2" bgcolor="#A50019" style="height:2px;line-height:2px;font-size:0;">&nbsp;</td></tr></table>
       <p style="margin:16px 0 0 0;font-family:'Inter',Helvetica,Arial,sans-serif;font-size:15px;line-height:23px;color:#E6E6E6;">{html_body}</p>
     </td></tr>
 
@@ -350,14 +351,14 @@ def _how_to_get_in_note(html_body):
 
 def _before_you_go(items, heading="Before you go"):
     bullets = "\n".join(
-        f'          <p style="margin:0 0 {6 if i < len(items) - 1 else 0}px 0;"><span style="color:#D4AF37;">&#9670;</span>&nbsp; {item}</p>'
+        f'          <p style="margin:0 0 {6 if i < len(items) - 1 else 0}px 0;"><span style="color:#D40A2C;">&#9670;</span>&nbsp; {item}</p>'
         for i, item in enumerate(items)
     )
     return f"""    <!-- Before you go -->
     <tr><td bgcolor="#000000" class="px bg-card" style="background-color:#000000;background-image:linear-gradient(#000000,#000000);padding:28px 40px 0 40px;">
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#141414;border-left:3px solid #D4AF37;border-radius:6px;">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#19191C;border-left:3px solid #D40A2C;border-radius:6px;">
         <tr><td style="padding:18px 22px;font-family:'Inter',Helvetica,Arial,sans-serif;font-size:14px;line-height:22px;color:#D6D6D6;">
-          <p style="margin:0 0 8px 0;font-size:11px;letter-spacing:3px;text-transform:uppercase;color:#C9A84C;font-weight:700;">{_h.escape(heading)}</p>
+          <p style="margin:0 0 8px 0;font-size:11px;letter-spacing:3px;text-transform:uppercase;color:#D40A2C;font-weight:700;">{_h.escape(heading)}</p>
 {bullets}
         </td></tr>
       </table>
@@ -368,7 +369,7 @@ def _before_you_go(items, heading="Before you go"):
 
 _SHARE_BLOCK = """    <!-- Share your night -->
     <tr><td class="px" style="padding:28px 40px 0 40px;">
-      <p style="margin:0;font-family:'Inter',Helvetica,Arial,sans-serif;font-size:14px;line-height:22px;color:#BDBDBD;">Tag <a href="https://instagram.com/playmaker.entertainment" target="_blank" style="color:#C9A84C;text-decoration:none;font-weight:600;">@playmaker.entertainment</a> on Instagram for a chance to be featured.</p>
+      <p style="margin:0;font-family:'Inter',Helvetica,Arial,sans-serif;font-size:14px;line-height:22px;color:#BDBDBD;">Tag <a href="https://instagram.com/playmaker.entertainment" target="_blank" style="color:#D40A2C;text-decoration:none;font-weight:600;">@playmaker.entertainment</a> on Instagram for a chance to be featured.</p>
     </td></tr>
 
 """
@@ -409,10 +410,10 @@ def render_almost_famous(first_name, date_label, last_name=None, female_count=No
              "Show this email when you check in at the door.")
     terms = (
         f"Doors open {AF_DOORS}. Ladies and gentlemen free before {AF_FREE_UNTIL}.<br>"
-        f'<a href="{AF_MAPS_HREF}" target="_blank" style="color:#0d0d0d;text-decoration:underline;">{AF_ADDRESS}</a>'
+        f'<a href="{AF_MAPS_HREF}" target="_blank" style="color:#F2EFEB;text-decoration:underline;">{AF_ADDRESS}</a>'
     )
     checkin = _how_to_get_in_steps([
-        'Let them know you\'re on <strong style="color:#D4AF37;">THOMAS VALE\'S GUEST LIST</strong> with <strong style="color:#D4AF37;">PLAYMAKER ENTERTAINMENT</strong>.',
+        'Let them know you\'re on <strong style="color:#D40A2C;">THOMAS VALE\'S GUEST LIST</strong> with <strong style="color:#D40A2C;">PLAYMAKER ENTERTAINMENT</strong>.',
         '<strong style="color:#FFFFFF;">Check in, head inside,</strong> and enjoy your night.',
     ])
     arrive = _before_you_go([
@@ -513,7 +514,7 @@ def render_riot_house(first_name, nights, last_name=None, female_count=None,
     terms = "Doors open 9:15 PM. Ladies free until 12 AM. Gentlemen free until 12 AM."
     checkin = _how_to_get_in_note(
         'No app or pass needed. Just <strong style="color:#FFFFFF;">check in at the door under your name</strong>, '
-        'you\'re on the <strong style="color:#D4AF37;">Playmaker Entertainment</strong> guest list.'
+        'you\'re on the <strong style="color:#D40A2C;">Playmaker Entertainment</strong> guest list.'
     )
     arrive = _before_you_go([
         '<strong style="color:#FFFFFF;">Arrive early.</strong> Guest list entry is best before the rush.',
@@ -554,9 +555,9 @@ def render_riot_house_text(first_name, nights, last_name=None, female_count=None
 
 _RIOT_CHECKIN = """    <!-- Riot House check-in -->
     <tr><td bgcolor="#000000" class="px bg-card" style="background-color:#000000;background-image:linear-gradient(#000000,#000000);padding:30px 40px 0 40px;">
-      <h2 style="margin:0 0 6px 0;font-family:'Playfair Display',Georgia,serif;font-size:24px;line-height:30px;color:#F5F5F5;font-weight:700;">How to get in</h2>
-      <table role="presentation" width="60" cellpadding="0" cellspacing="0" border="0"><tr><td height="2" bgcolor="#D4AF37" style="height:2px;line-height:2px;font-size:0;">&nbsp;</td></tr></table>
-      <p style="margin:16px 0 0 0;font-family:'Inter',Helvetica,Arial,sans-serif;font-size:15px;line-height:23px;color:#E6E6E6;">No app or pass needed. Just <strong style="color:#FFFFFF;">check in at the door under your name</strong>, you're on the <strong style="color:#D4AF37;">Playmaker Entertainment</strong> guest list.</p>
+      <h2 style="margin:0 0 6px 0;font-family:'Playfair Display',Georgia,serif;font-size:24px;line-height:30px;color:#F2EFEB;font-weight:700;">How to get in</h2>
+      <table role="presentation" width="60" cellpadding="0" cellspacing="0" border="0"><tr><td height="2" bgcolor="#A50019" style="height:2px;line-height:2px;font-size:0;">&nbsp;</td></tr></table>
+      <p style="margin:16px 0 0 0;font-family:'Inter',Helvetica,Arial,sans-serif;font-size:15px;line-height:23px;color:#E6E6E6;">No app or pass needed. Just <strong style="color:#FFFFFF;">check in at the door under your name</strong>, you're on the <strong style="color:#D40A2C;">Playmaker Entertainment</strong> guest list.</p>
     </td></tr>
 
 """
@@ -568,10 +569,10 @@ def render_scottsdale_venue(first_name, venue_name, nights):
     addr = "4425 N Saddlebag Trail #101 &middot; Scottsdale, AZ 85251" if "el hefe" in venue_name.lower() else "Old Town Scottsdale, AZ"
     details = f"""    <!-- Scottsdale guestlist details -->
     <tr><td bgcolor="#000000" class="px bg-card" style="background-color:#000000;background-image:linear-gradient(#000000,#000000);padding:26px 40px 0 40px;">
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#111111" style="border:3px solid #D4AF37;border-radius:10px;background-color:#111111;background-image:linear-gradient(#111111,#111111);">
-        <tr><td align="center" style="padding:24px 22px;font-family:'Inter',Helvetica,Arial,sans-serif;color:#F5F5F5;font-size:15px;line-height:24px;">
-          <p style="margin:0 0 2px 0;font-size:14px;letter-spacing:3px;color:#D4AF37;font-weight:800;">THOMAS VALE&rsquo;S</p>
-          <p style="margin:0;font-family:'Playfair Display',Georgia,serif;font-size:34px;line-height:40px;color:#D4AF37;font-weight:800;letter-spacing:2px;">GUESTLIST</p>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#19191C" style="border:3px solid #D40A2C;border-radius:10px;background-color:#19191C;background-image:linear-gradient(#19191C,#19191C);">
+        <tr><td align="center" style="padding:24px 22px;font-family:'Inter',Helvetica,Arial,sans-serif;color:#F2EFEB;font-size:15px;line-height:24px;">
+          <p style="margin:0 0 2px 0;font-size:14px;letter-spacing:3px;color:#D40A2C;font-weight:800;">THOMAS VALE&rsquo;S</p>
+          <p style="margin:0;font-family:'Playfair Display',Georgia,serif;font-size:34px;line-height:40px;color:#D40A2C;font-weight:800;letter-spacing:2px;">GUESTLIST</p>
           <p style="margin:2px 0 18px 0;font-size:12px;letter-spacing:3px;text-transform:uppercase;color:#BDBDBD;font-weight:600;">Playmaker Entertainment</p>
           <p style="margin:0;font-family:'Playfair Display',Georgia,serif;font-size:26px;line-height:32px;color:#FFFFFF;font-weight:700;letter-spacing:2px;">{v_esc}</p>
           <p style="margin:0 0 16px 0;font-size:14px;color:#A8A8A8;">{addr}</p>
@@ -615,9 +616,9 @@ SCOTTSDALE_FOLLOW_TEXT = ("Make sure to follow @th3partyplug for all your Scotts
 SCOTTSDALE_FOLLOW_HTML = (
     '    <!-- Scottsdale follow @th3partyplug -->\n'
     '    <tr><td align="center" bgcolor="#0d0d0d" class="px bg-card" style="background-color:#0d0d0d;background-image:linear-gradient(#0d0d0d,#0d0d0d);padding:28px 40px 0 40px;">\n'
-    '      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#111111" style="border:1px solid #D4AF37;border-radius:10px;background-color:#111111;background-image:linear-gradient(#111111,#111111);">\n'
-    '        <tr><td align="center" style="padding:18px 22px;font-family:\'Inter\',Helvetica,Arial,sans-serif;font-size:15px;line-height:23px;color:#F5F5F5;">\n'
-    '          <p style="margin:0;">Make sure to follow <a href="' + SCOTTSDALE_FOLLOW_URL + '" target="_blank" style="color:#D4AF37;text-decoration:none;font-weight:700;">@th3partyplug</a> for all your Scottsdale needs!<br>VIP, guest list, outings and much more!</p>\n'
+    '      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#19191C" style="border:1px solid #D40A2C;border-radius:10px;background-color:#19191C;background-image:linear-gradient(#19191C,#19191C);">\n'
+    '        <tr><td align="center" style="padding:18px 22px;font-family:\'Inter\',Helvetica,Arial,sans-serif;font-size:15px;line-height:23px;color:#F2EFEB;">\n'
+    '          <p style="margin:0;">Make sure to follow <a href="' + SCOTTSDALE_FOLLOW_URL + '" target="_blank" style="color:#D40A2C;text-decoration:none;font-weight:700;">@th3partyplug</a> for all your Scottsdale needs!<br>VIP, guest list, outings and much more!</p>\n'
     '        </td></tr>\n'
     '      </table>\n'
     '    </td></tr>\n\n'
@@ -698,7 +699,9 @@ def scottsdale_confirmation_email(first_name, venue_name, dates_iso,
         female_count=female_count, male_count=male_count, full_name=full_name)
     # Tom, Dec 29 2026: directly under the venue box, before "Your nights".
     marker = "<!-- Nights -->"
-    return subj, _add_scottsdale_follow_text(text, venue_name), _add_scottsdale_follow_html(html, marker)
+    # Tom, Dec 31 2026: no free/comp/complimentary wording in guest emails.
+    return (cover_wording.reword(subj), cover_wording.reword(_add_scottsdale_follow_text(text, venue_name)),
+            cover_wording.reword(_add_scottsdale_follow_html(html, marker)))
 
 PROMOTER_SLACK_INVITE = (
     "https://join.slack.com/t/playmakerente-frr3522/shared_invite/"
@@ -782,9 +785,9 @@ HOLD_BRANDS = {
                  'alt="Playmaker Entertainment" style="display:block;width:320px;max-width:92%;height:auto;border:0;'
                  'color:#FFFFFF;font-family:Georgia,\'Times New Roman\',serif;font-size:22px;font-weight:bold;">\n'
                  '      </a>\n    </td></tr>'),
-        "footer": ('Questions? Email <a href="mailto:info@playmakerentertainment.com" style="color:#C9A84C;'
+        "footer": ('Questions? Email <a href="mailto:info@playmakerentertainment.com" style="color:#D40A2C;'
                    'text-decoration:none;">info@playmakerentertainment.com</a><br>\n'
-                   '      <a href="https://playmakerentertainment.com" target="_blank" style="color:#C9A84C;'
+                   '      <a href="https://playmakerentertainment.com" target="_blank" style="color:#D40A2C;'
                    'text-decoration:none;">playmakerentertainment.com</a>'),
     },
     "guestlistgo": {
@@ -869,6 +872,60 @@ def _drop_playmaker_social(html):
     return html
 
 
+def _guestlistgo_legacy_palette(page):
+    """Undo the 2027 Playmaker palette (red / charcoal / off-white) before the
+    GuestlistGo recolor, so GuestlistGo emails render exactly as before."""
+    if not page:
+        return page
+    pairs = [
+        # flat red fills -> the gold fills (and their gradients) GuestlistGo knew
+        ("background-color:#A50019;background-image:#A50019;border-radius:14px 14px 0 0;",
+         "background-color:#D4AF37;background-image:linear-gradient(90deg,#AA6C08,#F7DD72,#D4AF37,#AA6C08);border-radius:14px 14px 0 0;"),
+        ("background:#A50019;background-image:#A50019;",
+         "background:#D4AF37;background-image:linear-gradient(90deg,#AA6C08,#F7DD72,#D4AF37,#AA6C08);"),
+        ("background-color:#A50019;background-image:#A50019;border-radius:10px;",
+         "background-color:#D4AF37;background-image:linear-gradient(#D4AF37,#D4AF37);border-radius:10px;"),
+        ("border-radius:30px;background-color:#A50019;background-image:#A50019;",
+         "border-radius:30px;background-color:#D4AF37;background-image:linear-gradient(90deg,#C9A84C,#F7DD72,#D4AF37);"),
+        ("background-color:#A50019;background-image:#A50019;",
+         "background-color:#D4AF37;background-image:linear-gradient(#D4AF37,#F7DD72,#D4AF37);"),
+        ("background-color:#19191C;background-image:#19191C;",
+         "background-color:#17130a;background-image:linear-gradient(135deg,#1f1909 0%,#0d0d0d 60%,#1f1909 100%);"),
+        # outer card border was #2b2414 (GuestlistGo turns it black)
+        ("border:1px solid #D40A2C;border-radius:14px;", "border:1px solid #2b2414;border-radius:14px;"),
+        # night-row divider was #262214 (GuestlistGo left it alone)
+        # closed / fallback note border #5a4a1c and text #E9DDB6 (GuestlistGo left both alone)
+        ("border:1px solid #D40A2C;border-radius:8px;", "border:1px solid #5a4a1c;border-radius:8px;"),
+        ('font-size:14px;line-height:21px;color:#F2EFEB;">', 'font-size:14px;line-height:21px;color:#E9DDB6;">'),
+        ('style="border-bottom:1px solid #3A1A22;">', 'style="border-bottom:1px solid #262214;">'),
+        # text that was dark on a gold fill (GuestlistGo turns it white)
+        ('font-weight:700;color:#F2EFEB;">', 'font-weight:700;color:#0d0d0d;">'),
+        ('<center style="color:#F2EFEB;font-family:Arial', '<center style="color:#0d0d0d;font-family:Arial'),
+        ("letter-spacing:1px;text-transform:uppercase;color:#F2EFEB;", "letter-spacing:1px;text-transform:uppercase;color:#0d0d0d;"),
+        ("letter-spacing:1px;color:#F2EFEB;text-decoration:none;border-radius:30px", "letter-spacing:1px;color:#0d0d0d;text-decoration:none;border-radius:30px"),
+        ("font-size:13px;line-height:20px;color:#F2EFEB;font-weight:500", "font-size:13px;line-height:20px;color:#0d0d0d;font-weight:500"),
+        ('style="color:#F2EFEB;text-decoration:underline;">' + AF_ADDRESS, 'style="color:#0d0d0d;text-decoration:underline;">' + AF_ADDRESS),
+    ]
+    for old_, new_ in pairs:
+        page = page.replace(old_, new_)
+    for old_, new_ in (
+        ("#A50019", "#D4AF37"),
+        ("#D40A2C", "#D4AF37"),
+        ("#3A1A22", "#241f12"),
+        ("#F2EFEB", "#F5F5F5"),
+    ):
+        page = page.replace(old_, new_)
+    # charcoal panels that were #111111 go back to #111111; the rest were
+    # #141414 / #1a1508, which GuestlistGo treats the same as #141414.
+    for old_, new_ in (
+        ('bgcolor="#19191C"', 'bgcolor="#111111"'),
+        ("linear-gradient(#19191C,#19191C)", "linear-gradient(#111111,#111111)"),
+    ):
+        page = page.replace(old_, new_)
+    page = page.replace("#19191C", "#141414")
+    return page
+
+
 def apply_guestlistgo_chrome(page, venue_name=None):
     """Recolor a Playmaker guest HTML email as the GuestlistGo Instagram lockup.
 
@@ -878,6 +935,9 @@ def apply_guestlistgo_chrome(page, venue_name=None):
     """
     if not page:
         return page
+    # 2027 Playmaker rebrand: GuestlistGo emails keep their exact previous look.
+    # Map the new red palette back to the colours the GuestlistGo rules below expect.
+    page = _guestlistgo_legacy_palette(page)
     preheader = (f"You're on the GuestlistGo guest list for {venue_name}."
                  if venue_name else
                  "You're on the GuestlistGo guest list. " + GUESTLISTGO_TAGLINE)
@@ -995,7 +1055,7 @@ def _ticket_buttons(ticket_links):
         rows.append(
             '<tr><td style="padding:6px 0;">'
             f'<a href="{esc_u}" target="_blank" '
-            'style="display:inline-block;background:#D4AF37;color:#111111;'
+            'style="display:inline-block;background:#A50019;color:#F2EFEB;'
             "font-family:'Inter',Helvetica,Arial,sans-serif;font-size:15px;font-weight:600;"
             'text-decoration:none;padding:12px 18px;border-radius:4px;line-height:20px;">'
             f'{esc_l}</a></td></tr>'
@@ -1013,10 +1073,10 @@ def render_hold_status(first_name, rows, paragraphs, brand="playmaker", ticket_u
     ticket_links: optional [(label, url), ...] rendered as venue-labeled buttons."""
     b = HOLD_BRANDS.get(brand) or HOLD_BRANDS["playmaker"]
     items = "".join(
-        '<tr><td style="padding:10px 0;border-bottom:1px solid #241f12;font-family:\'Inter\',Helvetica,Arial,'
-        'sans-serif;font-size:15px;line-height:22px;color:#F5F5F5;">'
+        '<tr><td style="padding:10px 0;border-bottom:1px solid #3A1A22;font-family:\'Inter\',Helvetica,Arial,'
+        'sans-serif;font-size:15px;line-height:22px;color:#F2EFEB;">'
         f'<strong>{_h.escape(d)}</strong> &middot; {_h.escape(v)}<br>'
-        f'<span style="color:#D4AF37;font-size:13px;">{_h.escape(s)}</span></td></tr>'
+        f'<span style="color:#D40A2C;font-size:13px;">{_h.escape(s)}</span></td></tr>'
         for d, v, s in rows)
     body = [_hold_para(f"Hi {_h.escape(first_name or 'there')},")]
     body.append(_hold_para(_h.escape(paragraphs[0])))
@@ -1033,12 +1093,12 @@ def render_hold_status(first_name, rows, paragraphs, brand="playmaker", ticket_u
         if ticket_url and ticket_url in p:
             esc = _h.escape(ticket_url)
             label = _h.escape(ticket_label or "tickets")
-            html = html.replace(esc, f'<a href="{esc}" target="_blank" style="color:#D4AF37;'
+            html = html.replace(esc, f'<a href="{esc}" target="_blank" style="color:#D40A2C;'
                                      f'text-decoration:underline;word-break:break-all;">{label}</a>')
         for label, url in (ticket_links or ()):
             if url and url in p:
                 esc = _h.escape(url)
-                html = html.replace(esc, f'<a href="{esc}" target="_blank" style="color:#D4AF37;'
+                html = html.replace(esc, f'<a href="{esc}" target="_blank" style="color:#D40A2C;'
                                          f'text-decoration:underline;word-break:break-all;">'
                                          f'{_h.escape(label or "tickets")}</a>')
         body.append(_hold_para(html))

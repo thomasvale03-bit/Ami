@@ -411,7 +411,7 @@ def test_drais_nye_confirmation_uses_10pm_to_12am_window():
     assert "FREE until 3 AM" not in pm["text"] and "FREE until 3 AM" not in pm["html"]
     assert "Doors open at 1 AM" not in pm["html"] and "doors open at 1 AM" not in pm["text"]
     assert "Arrive before 3 AM" not in pm["html"]
-    assert "Free champagne for ladies, 1-2 AM" in pm["text"]
+    assert "Champagne for ladies, 1-2 AM" in pm["text"]
     assert "1&ndash;2 AM" in pm["html"]
 
     # Updated confirmation for guests who previously got tickets-only email
@@ -430,7 +430,7 @@ def test_drais_nye_confirmation_uses_10pm_to_12am_window():
     # Non-NYE night still uses regular 1 AM / 3 AM hours
     req_jan1 = dict(req, start_date="2027-01-01", end_date="2027-01-01")
     reg = worker_emails.drais_guest_email(req_jan1, [{"venue": "Drai's After Hours", "date": "2027-01-01"}])
-    assert "FREE until 3 AM" in reg["text"] and "FREE until 3 AM" in reg["html"]
+    assert "no cover until 3 AM" in reg["text"] and "No cover until 3 AM" in reg["html"]
     assert "Arrive before 3 AM." in reg["html"]
 
 

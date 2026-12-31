@@ -1,3 +1,5 @@
+from templates import cover_wording
+
 from config import rules
 """Confirmation email templates, verbatim from the approved Playmaker wording."""
 
@@ -9,18 +11,18 @@ CAPACITY_LINE = "All guest list spots are subject to capacity."
 def cutoff_sentence(female_cutoff=None, male_cutoff=None, single_cutoff=None,
                      first_300_male=False, cutoff_passed=False):
     if cutoff_passed and single_cutoff:
-        return (f"The standard arrival cutoff was {single_cutoff}. Because that cutoff has "
+        return cover_wording.reword((f"The standard arrival cutoff was {single_cutoff}. Because that cutoff has "
                 f"passed, admission may be subject to venue capacity, cover charge, and "
-                f"management discretion.")
+                f"management discretion."))
     if first_300_male:
-        return ("Female guests should arrive before 1:00 AM. Complimentary admission for male "
+        return cover_wording.reword(("Female guests should arrive before 1:00 AM. Complimentary admission for male "
                 "guests is guaranteed only for the first 300 male arrivals; after that, entry "
-                "is subject to capacity and cover charge.")
+                "is subject to capacity and cover charge."))
     if female_cutoff and male_cutoff:
-        return f"Female guests should arrive before {female_cutoff}. Male guests should arrive before {male_cutoff}."
+        return cover_wording.reword(f"Female guests should arrive before {female_cutoff}. Male guests should arrive before {male_cutoff}.")
     if single_cutoff:
-        return f"Please arrive before {single_cutoff}."
-    return "Please check with the venue for arrival requirements."
+        return cover_wording.reword(f"Please arrive before {single_cutoff}.")
+    return cover_wording.reword("Please check with the venue for arrival requirements.")
 
 
 TAO_APP_URL = "https://apps.apple.com/us/app/tao-group-hospitality-rewards/id1537602625"
@@ -63,7 +65,7 @@ def drais_guestlist(drais):
     """Drai's After Hours has no portal: guests show this at the door
     (owner's text, Oct 4 2026). drais: name, female_count, male_count, nights."""
     nights = ", ".join(_long_date(n) for n in drais["nights"])
-    return (
+    return cover_wording.reword((
         "Playmaker Entertainment’s\n"
         "GUESTLIST\n\n"
         f"Name: {drais['name']}\n"
@@ -76,7 +78,7 @@ def drais_guestlist(drais):
         "Reduced cover after 3 AM\n\n"
         "Tag me on IG so I can repost your story\n"
         "@playmaker.entertainment"
-    )
+    ))
 
 
 def consolidated_confirmation(first_name, guest_email, date_label, registrations, drais=None):
@@ -118,7 +120,7 @@ def consolidated_confirmation(first_name, guest_email, date_label, registrations
     ]
     body = "\n\n".join(parts)
     subject = f"Playmaker Guest List Confirmation — {date_label}"
-    return subject, body
+    return cover_wording.reword(subject), cover_wording.reword(body)
 
 
 def internal_processed_record(guest_name, guest_email, registrations, promoter, customer_email_status):
@@ -182,7 +184,7 @@ def follow_up_email(first_name, venues=()):
             "Questions? Email info@playmakerentertainment.com\n\n"
             "If you’d rather not get emails like this, just reply STOP."
         )
-        return subject, body
+        return cover_wording.reword(subject), cover_wording.reword(body)
     subject = f"Hope you had fun in Vegas, {first_name}" if first_name else "Hope you had fun in Vegas"
     body = (
         f"{greeting}\n\n"
@@ -196,7 +198,7 @@ def follow_up_email(first_name, venues=()):
         "Questions? Email info@playmakerentertainment.com\n\n"
         "If you’d rather not get emails like this, just reply STOP."
     )
-    return subject, body
+    return cover_wording.reword(subject), cover_wording.reword(body)
 
 
 def manual_work_order(request, nights, promoter_url, drais_nights=()):
@@ -271,7 +273,7 @@ def guest_signup_links_email(first_name, nights, promoter_url, drais=None):
         "Playmaker Entertainment",
     ]
     subject = f"Your Vegas guest list is ready, {first_name}" if first_name else "Your Vegas guest list is ready"
-    return subject, "\n\n".join(parts)
+    return cover_wording.reword(subject), cover_wording.reword("\n\n".join(parts))
 
 
 def guest_confirmation(first_name, nights, drais=None):
@@ -308,7 +310,7 @@ def guest_confirmation(first_name, nights, drais=None):
         "is subject to each venue’s rules, dress code, and capacity.",
         "Playmaker Entertainment",
     ]
-    return "You're on the list — Playmaker Entertainment", "\n\n".join(parts)
+    return cover_wording.reword("You're on the list — Playmaker Entertainment"), cover_wording.reword("\n\n".join(parts))
 
 
 def pending_signup_email(request, nights, drais_nights=()):
@@ -349,7 +351,7 @@ def pending_signup_email(request, nights, drais_nights=()):
     if drais_nights:
         lines += ["Drai’s After Hours: no signup needed — the guest’s "
                   "confirmation carries the door text.", ""]
-    return subject, "\n".join(lines).rstrip() + "\n"
+    return cover_wording.reword(subject), cover_wording.reword("\n".join(lines).rstrip() + "\n")
 
 
 SIGNUP_URL = "PlaymakerEntertainment.com"
@@ -400,4 +402,4 @@ def weekly_lineup_email(week_start, days, attached=False):
         "Playmaker Entertainment",
     ]
     subject = f"🎉 This Week in Vegas — {_long_date(week_start)}"
-    return subject, "\n".join(lines).replace("\n\n\n", "\n\n").strip() + "\n"
+    return cover_wording.reword(subject), cover_wording.reword("\n".join(lines).replace("\n\n\n", "\n\n").strip() + "\n")
