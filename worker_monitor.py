@@ -263,7 +263,8 @@ class Dedupe:
 class Monitor:
     def __init__(self, api, work_dir, *, clock=time.time, sender=None, dry_run=False,
                  sweep_every=SWEEP_SECONDS, audit_every=AUDIT_SECONDS, browser=None,
-                 browser_plain=None, pickup_allowed=None, brand=_UNSET, exclude_brands=_UNSET):
+                 browser_plain=None, pickup_allowed=None, brand=_UNSET, exclude_brands=_UNSET,
+                 venue_group=_UNSET):
         self.pickup_allowed = pickup_allowed or (lambda ts: True)
         self.polls = self.pickups = 0
         self.backoff_until = 0.0
@@ -293,12 +294,33 @@ class Monitor:
         self.queue_error_last = ""
         self.active_file = self.dir / "alert_active.json"
 
+        if venue_group is _UNSET:
+            from venue_group import group_from_env
+            venue_group = group_from_env()
+        self.venue_group = venue_group or None
+
     def in_scope(self, job):
         """False for the other brand's jobs. No filter means every job."""
         if not self.brand and not self.exclude_brands:
             return True
         from worker_brand import in_scope
         return in_scope((job or {}).get("raw") or {}, self.brand, self.exclude_brands)
+
+    def in_venue_lane(self, job):
+        """False for the other venue lane's jobs (TAO lane vs other-venues lane).
+
+        No AMY_WORKER_VENUE_GROUP means the single shared lane: every job.
+        Same rule the queue claim uses (venue_group.job_group), so a lane's
+        poll never counts a due job that its own claim would not take.
+        """
+        if not self.venue_group:
+            return True
+        from venue_group import job_group
+        job = job or {}
+        try:
+            return job_group(job.get("raw") or {}, job.get("metadata") or {}) == self.venue_group
+        except Exception:  # noqa: BLE001 - can't tell: count it, as before
+            return True
 
     def _watches_posh(self):
         """Whether this worker should alert that Posh sign-ups went silent.
@@ -398,6 +420,8 @@ class Monitor:
             self.queue_error_since = None
             for job in (body or {}).get("jobs") or []:
                 if not self.in_scope(job):
+                    continue
+                if not self.in_venue_lane(job):
                     continue
                 if float(job.get("due") or 0) <= now:
                     due.append(job)
