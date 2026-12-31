@@ -53,11 +53,12 @@ def test_xs_confirmation_shows_terms_in_wynn_section(tmp_path, monkeypatch):
     s.enqueue("x", raw(venues=["XS"], start_date="2026-11-28", end_date="2026-11-28"), NOW)   # night 2026-11-28 (Saturday; XS open Fri/Sat)
     assert worker.run_once()["status"] == "done"
     g = api.sent[0]
-    assert "XS guest list terms:" in g["text"]
-    assert "F - ladies: no cover until 2am\nM - guys: no cover until 1am\nDrinks - open bar until 11pm" in g["text"]
+    # Tom, Dec 31 2026 3:43 PM Arizona: XS confirmations no longer show the XS guest list terms.
+    assert "XS guest list terms" not in g["text"]
+    assert "ladies: no cover until 2am" not in g["text"]
     html = g["html"]
-    assert "XS GUEST LIST TERMS" in html and "TEST NIGHT" in html
-    assert html.index("Accessing Your Reservation") < html.index("XS GUEST LIST TERMS")
+    assert "XS GUEST LIST TERMS" not in html and "TEST NIGHT" not in html
+    assert "Accessing Your Reservation" in html
 
 
 def test_drinks_na_hidden_and_no_rule_shows_nothing(tmp_path, monkeypatch):
@@ -67,7 +68,8 @@ def test_drinks_na_hidden_and_no_rule_shows_nothing(tmp_path, monkeypatch):
     req = {"first_name": "M", "email": "g@example.invalid", "start_date": "2026-11-22", "end_date": "2026-11-22",
            "female_count": 1, "male_count": 1}
     p = we.guest_email(req, [xs])
-    assert "RUFUS DU SOL" in p["text"] and "Drinks" not in p["text"]
+    # The rules event name only ever appeared in the XS terms box, removed Dec 31 2026 3:43 PM Arizona.
+    assert "Drinks" not in p["text"] and "XS guest list terms" not in p["text"]
     p2 = we.guest_email({**req, "start_date": "2026-11-27", "end_date": "2026-11-27"}, [{**xs, "date": "2026-11-27"}])
     assert "XS guest list terms" not in p2["text"] and "XS GUEST LIST TERMS" not in p2["html"]
 

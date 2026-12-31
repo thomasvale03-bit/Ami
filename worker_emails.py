@@ -411,15 +411,14 @@ def wynn_note(bookings, email=None, rules=None):
              f"2. {WYNN_STEPS[1]}\n"
              f"3. {WYNN_STEPS[2]}\n\n"
              f"{WYNN_SUPPORT}")
-    terms = xs_terms(bookings, rules)
-    extra = ("\n\nXS guest list terms:\n" + "\n\n".join("\n".join(x) for x in terms)) if terms else ""
-    return WYNN_HEADING + "\n\n" + steps + extra
+    # Tom, Dec 31 2026 3:43 PM Arizona: no XS guest list terms in XS confirmations.
+    return WYNN_HEADING + "\n\n" + steps
 
 
 def _wynn_html(bookings, email=None, rules=None):
     row = html_emails._read("partials/wynn_steps.html")
-    html = row.replace("{{app_link}}", _html.escape(WYNN_APP_LINK, quote=True))
-    return html + _xs_terms_html(xs_terms(bookings, rules))
+    # Tom, Dec 31 2026 3:43 PM Arizona: no XS guest list terms in XS confirmations.
+    return row.replace("{{app_link}}", _html.escape(WYNN_APP_LINK, quote=True))
 
 
 def _xs_terms_html(terms):
@@ -598,6 +597,20 @@ def _liv_for_guestlistgo(text):
     return text.replace("*U R on TOM Vale (PME) guestlist", "*U R on the GuestlistGo guest list")
 
 
+def _xs_only(bookings):
+    """True when every night in the email is XS (Tom, Dec 31 2026 3:43 PM Arizona:
+    XS-only confirmations drop the Before you go box)."""
+    bookings = list(bookings or [])
+    return bool(bookings) and all(b.get("venue") in XS_VENUES for b in bookings)
+
+
+def _drop_before_you_go(page):
+    """Remove the Before you go block (comment through the VIP block marker)."""
+    a = page.index("<!-- Before you go -->")
+    z = page.index("<!-- Optional VIP upsell", a)
+    return page[:a] + page[z:]
+
+
 def guest_email(request, bookings, update=False, pending=None, raw=None):
     """bookings: [{venue, date, event, event_time, order_id}] (TAO only).
     pending: [(venue, iso)] nights of this request not bookable yet.
@@ -645,8 +658,9 @@ def guest_email(request, bookings, update=False, pending=None, raw=None):
         + (("\n\n" + waiting) if waiting else "")
         + (("\n\n" + wynn_note(bookings, request["email"], rules)) if wynn_note(bookings) else "")
         + (("\n\n" + liv_text) if liv_text else ""),
-        "Arrive early and bring a valid, government-issued 21+ photo ID. Guest-list admission is "
-        "subject to each venue's rules, dress code, and capacity.",
+        *([] if _xs_only(bookings) else [
+            "Arrive early and bring a valid, government-issued 21+ photo ID. Guest-list admission is "
+            "subject to each venue's rules, dress code, and capacity."]),
         contact,
         who,
     ])
@@ -659,6 +673,8 @@ def guest_email(request, bookings, update=False, pending=None, raw=None):
         fallback_nights=fallback_nights or None,
         fallback_headline=" ".join(dict.fromkeys(reroutes)) or None)
     html = _urvenue_html(html, bookings, request["email"], rules)
+    if _xs_only(bookings):
+        html = _drop_before_you_go(html)
     if gg:
         names = _names([b["venue"] for b in bookings if b.get("venue")])
         html = html_emails.apply_guestlistgo_chrome(html, venue_name=names or None)
