@@ -915,7 +915,8 @@ def drais_guest_email(request, bookings, raw=None, update=False):
     # Thomas, Dec 3 2026: no team@ BCC on "You're on the list:" guest emails.
     payload = {"to": request["email"], "subject": subject, "text": text, "html": html,
                "dedupe_query": f'to:{request["email"]} subject:"{subject}"'}
-    payload = cover_wording.reword_payload(payload)  # Tom, Dec 31 2026: no free/comp wording
+    # Tom, Dec 31 2026 11:27 AM Arizona: "Drias should not change." Drai's emails keep their
+    # earlier wording (e.g. "Ladies: FREE until 3 AM"), so no cover_wording rewording here.
     if gg:
         return finish_guestlistgo_payload(payload)
     return payload
@@ -943,8 +944,8 @@ def drais_team_email(ref, raw, request, bookings):
     label = date_label(request["start_date"], request["end_date"])
     subject = f"Signed up: {name} - Drai's AH {label} ({f}F {m}M)".replace(",", "")
     html = "<pre>" + _html.escape(text, quote=False) + "</pre>"
-    return cover_wording.reword_payload({"to": TEAM_TO, "subject": subject, "text": text, "html": html,
-            "dedupe_query": f'to:{TEAM_TO} subject:"{subject}" "AMY ref: {ref}"'})
+    return {"to": TEAM_TO, "subject": subject, "text": text, "html": html,
+            "dedupe_query": f'to:{TEAM_TO} subject:"{subject}" "AMY ref: {ref}"'}
 
 
 

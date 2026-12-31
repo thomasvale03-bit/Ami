@@ -61,11 +61,25 @@ def _fallback_line(nights):
     return f"{FALLBACK_NOTICE} ({', '.join(dates)})" if dates else ""
 
 
+def _reword_keeping_drais(text, drais):
+    """Reword free/comp/complimentary, but leave the Drai's door block exactly as written.
+
+    Tom, Dec 31 2026 11:27 AM Arizona: "Drias should not change."
+    """
+    if not drais:
+        return cover_wording.reword(text)
+    block = drais_guestlist(drais)
+    if block not in text:
+        return cover_wording.reword(text)
+    marker = "\x00DRAISBLOCK\x00"
+    return cover_wording.reword(text.replace(block, marker, 1)).replace(marker, block)
+
+
 def drais_guestlist(drais):
     """Drai's After Hours has no portal: guests show this at the door
     (owner's text, Oct 4 2026). drais: name, female_count, male_count, nights."""
     nights = ", ".join(_long_date(n) for n in drais["nights"])
-    return cover_wording.reword((
+    return (
         "Playmaker Entertainment’s\n"
         "GUESTLIST\n\n"
         f"Name: {drais['name']}\n"
@@ -78,7 +92,7 @@ def drais_guestlist(drais):
         "Reduced cover after 3 AM\n\n"
         "Tag me on IG so I can repost your story\n"
         "@playmaker.entertainment"
-    ))
+    )
 
 
 def consolidated_confirmation(first_name, guest_email, date_label, registrations, drais=None):
@@ -120,7 +134,8 @@ def consolidated_confirmation(first_name, guest_email, date_label, registrations
     ]
     body = "\n\n".join(parts)
     subject = f"Playmaker Guest List Confirmation — {date_label}"
-    return cover_wording.reword(subject), cover_wording.reword(body)
+    # Tom, Dec 31 2026 11:27 AM Arizona: "Drias should not change." Other venues in the same email are still reworded.
+    return cover_wording.reword(subject), _reword_keeping_drais(body, drais)
 
 
 def internal_processed_record(guest_name, guest_email, registrations, promoter, customer_email_status):
@@ -273,7 +288,8 @@ def guest_signup_links_email(first_name, nights, promoter_url, drais=None):
         "Playmaker Entertainment",
     ]
     subject = f"Your Vegas guest list is ready, {first_name}" if first_name else "Your Vegas guest list is ready"
-    return cover_wording.reword(subject), cover_wording.reword("\n\n".join(parts))
+    # Tom, Dec 31 2026 11:27 AM Arizona: "Drias should not change." Keep the Drai's door block; reword the rest.
+    return cover_wording.reword(subject), _reword_keeping_drais("\n\n".join(parts), drais)
 
 
 def guest_confirmation(first_name, nights, drais=None):
@@ -310,7 +326,9 @@ def guest_confirmation(first_name, nights, drais=None):
         "is subject to each venue’s rules, dress code, and capacity.",
         "Playmaker Entertainment",
     ]
-    return cover_wording.reword("You're on the list — Playmaker Entertainment"), cover_wording.reword("\n\n".join(parts))
+    body = "\n\n".join(parts)
+    # Tom, Dec 31 2026 11:27 AM Arizona: "Drias should not change." Other venues in the same email are still reworded.
+    return cover_wording.reword("You're on the list — Playmaker Entertainment"), _reword_keeping_drais(body, drais)
 
 
 def pending_signup_email(request, nights, drais_nights=()):
