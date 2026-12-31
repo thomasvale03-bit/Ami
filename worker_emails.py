@@ -143,17 +143,20 @@ def is_tao_no_order(b):
 # lives in the Wynn Resorts app (Thomas, Nov 21 2026). LIV / LIV Beach do not
 # get this section.
 WYNN_VENUES = frozenset({"XS Nightclub", "Encore Beach Club", "Encore Beach Club At Night"})
-WYNN_INTRO = "Your guest list reservation for {names} lives in the Wynn Resorts app."
+# Tom, Dec 31 2026 2:58 PM Arizona: XS confirmations use urvenue's 3-step
+# "Accessing Your Reservation" block (open the Wynn App + DOWNLOAD button,
+# My Reservation, QR code at the door) instead of the old 5 written steps.
+# The DOWNLOAD link is Wynn's deferred app link without the itemCode from the
+# one email Tom forwarded, so it is the same for every guest.
+WYNN_APP_LINK = "https://link.wynnresorts.com/dynamicLink?feature=nightlife&flow=guestList&siteId=1"
+WYNN_HEADING = "Accessing Your Reservation"
 WYNN_STEPS = (
-    ("Check your email.", "Wynn sends you a confirmation once we book you, and you're on the list from that moment."),
-    ("Open the Wynn Resorts app.", "Tap the link in that Wynn confirmation. If you don't have the app yet, "
-                                   "it takes you to download it first."),
-    ("Sign in or join Wynn Rewards with the same email you signed up with.",
-     "That's how the app finds your reservation."),
-    ("Find it under My Itinerary.", "It's right on the app's home screen."),
-    ("Show your QR code at the door.", "One QR code covers your whole reservation. It's tied to your account "
-                                       "and can't be transferred."),
+    "Open the Wynn App",
+    "Navigate to the purchased ticket within the 'My Reservation' section on the home screen.",
+    "Present your QR code at the door",
 )
+WYNN_DOWNLOAD_LINE = "Don't have the app? Download here."
+WYNN_SUPPORT = "Trouble accessing your tickets? Contact support@urvenue.com."
 
 
 def is_wynn(b):
@@ -366,15 +369,6 @@ def _liv_html(bookings, rules=None):
             '<tr><td style="padding:20px 22px;">\n      ' + body + '\n      </td></tr></table>\n    </td></tr>\n\n')
 
 
-def _wynn_steps(email=None):
-    steps = list(WYNN_STEPS)
-    if email:
-        head, body = steps[2]
-        steps[2] = (head.replace("the same email you signed up with",
-                                 f"the same email you signed up with ({email})"), body)
-    return steps
-
-
 XS_VENUES = ("XS Nightclub",)
 
 
@@ -408,34 +402,23 @@ def xs_terms(bookings, rules=None):
 
 
 def wynn_note(bookings, email=None, rules=None):
-    """Plain-text Wynn Resorts app steps for XS / Encore nights (+ XS terms)."""
+    """Plain-text 'Accessing Your Reservation' steps for XS / Encore nights (+ XS terms)."""
     venues = [b["venue"] for b in _sorted(bookings) if is_wynn(b)]
     if not venues:
         return ""
-    steps = "\n".join(f"{i}. {head} {body}" for i, (head, body) in enumerate(_wynn_steps(email), 1))
+    steps = (f"1. {WYNN_STEPS[0]}\n"
+             f"   {WYNN_DOWNLOAD_LINE} {WYNN_APP_LINK}\n"
+             f"2. {WYNN_STEPS[1]}\n"
+             f"3. {WYNN_STEPS[2]}\n\n"
+             f"{WYNN_SUPPORT}")
     terms = xs_terms(bookings, rules)
-    extra = ("\n\nXS guest list terms:\n" + "\n\n".join("\n".join(t) for t in terms)) if terms else ""
-    return WYNN_INTRO.format(names=_names(venues)) + "\n" + steps + extra
+    extra = ("\n\nXS guest list terms:\n" + "\n\n".join("\n".join(x) for x in terms)) if terms else ""
+    return WYNN_HEADING + "\n\n" + steps + extra
 
 
 def _wynn_html(bookings, email=None, rules=None):
-    venues = [b["venue"] for b in _sorted(bookings) if is_wynn(b)]
     row = html_emails._read("partials/wynn_steps.html")
-    steps = []
-    for i, (head, body) in enumerate(_wynn_steps(email), 1):
-        steps.append(
-            '        <tr>\n'
-            '          <td width="44" valign="top" style="padding:0 14px 18px 0;"><table role="presentation" '
-            'cellpadding="0" cellspacing="0" border="0"><tr><td align="center" width="32" height="32" bgcolor="#A50019" '
-            'style="width:32px;height:32px;border-radius:16px;font-family:\'Inter\',Helvetica,Arial,sans-serif;'
-            f'font-size:15px;font-weight:700;color:#F2EFEB;">{i}</td></tr></table></td>\n'
-            '          <td valign="top" style="padding:4px 0 18px 0;font-family:\'Inter\',Helvetica,Arial,sans-serif;'
-            f'font-size:15px;line-height:23px;color:#E6E6E6;"><strong style="color:#FFFFFF;">{_html.escape(head)}</strong>'
-            f'<br>{_html.escape(body)}</td>\n'
-            '        </tr>')
-    html = (row.replace("{{heading}}", "Your Wynn Resorts app reservation")
-               .replace("{{intro}}", _html.escape(WYNN_INTRO.format(names=_names(venues))))
-               .replace("{{steps}}", "\n".join(steps)))
+    html = row.replace("{{app_link}}", _html.escape(WYNN_APP_LINK, quote=True))
     return html + _xs_terms_html(xs_terms(bookings, rules))
 
 

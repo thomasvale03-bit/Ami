@@ -10,6 +10,7 @@ import pytest
 
 import booking_worker as bw
 import urvenue
+import worker_emails as we
 from tests.test_booking_worker import FakeTao, NOW, make, raw  # noqa: F401
 from tests.test_booking_worker import isolated  # noqa: F401
 
@@ -118,10 +119,13 @@ def test_books_on_urvenue_and_confirms_once(tmp_path, venue, canon):
     assert "TAO Group Hospitality Rewards" not in guest["html"]
     if canon in ("XS Nightclub", "Encore Beach Club", "Encore Beach Club At Night"):
         # Wynn (Thomas, Nov 21 2026): Wynn Resorts app steps, same email as the booking.
-        for bit in ("Wynn Resorts app", "Wynn Rewards with the same email you signed up with (guest@example.invalid)",
-                    "My Itinerary", "QR code", "can't be transferred"):
+        # Tom, Dec 31 2026: urvenue's 3-step "Accessing Your Reservation" block replaces the 5 steps.
+        for bit in ("Accessing Your Reservation", "1. Open the Wynn App", "Don't have the app? Download here.",
+                    we.WYNN_APP_LINK, "2. Navigate to the purchased ticket within the 'My Reservation' section",
+                    "3. Present your QR code at the door", "Contact support@urvenue.com."):
             assert bit in guest["text"], bit
-        assert "Your Wynn Resorts app reservation" in guest["html"] and "My Itinerary" in guest["html"]
+        assert "Accessing Your Reservation" in guest["html"] and "My Reservation" in guest["html"]
+        assert "My Itinerary" not in guest["text"] and "Wynn Rewards" not in guest["text"]
         assert "no app or passes needed" not in guest["text"]
     else:
         # Tom's LIV format (Nov 21 2026); no terms on file -> none invented.
@@ -285,8 +289,8 @@ def test_trip_with_tao_and_urvenue_nights_one_email_each(tmp_path):
     assert [p["to"] for p in api.sent] == ["guest@example.invalid", TEAM]
     g = api.sent[0]
     assert "Order ID ORDER-" in g["text"] and "XS Nightclub (Rufus Du Sol, 10:30pm — on the guest list)" in g["text"]
-    assert "Your Wynn Resorts app reservation" in g["html"] and "TAO Group Hospitality Rewards" in g["html"]
-    assert "My Itinerary" in g["text"]
+    assert "Accessing Your Reservation" in g["html"] and "TAO Group Hospitality Rewards" in g["html"]
+    assert "My Reservation" in g["text"]
 
 
 def test_liv_and_xs_trip_gets_both_sections(tmp_path):
@@ -295,8 +299,7 @@ def test_liv_and_xs_trip_gets_both_sections(tmp_path):
                         itinerary={"2026-11-27": ["XS Nightclub"], "2026-11-28": ["LIV Nightclub"]}), NOW)
     assert worker.run_once()["status"] == "done"
     g = api.sent[0]
-    assert "Your Wynn Resorts app reservation for XS Nightclub" in g["html"].replace("lives in", "") or \
-        "reservation for XS Nightclub lives in the Wynn Resorts app" in g["text"]
+    assert "Accessing Your Reservation" in g["html"] and "Accessing Your Reservation" in g["text"]
     assert "LIV @ FONTAINEBLEAU HOTEL" in g["text"] and "Saturday Nov 28 - Rufus Du Sol" in g["text"]
     assert "Friday Nov 27" not in g["text"].split("TOM\u2019s V")[1]  # XS night is not in the LIV block
     assert "LIV @ FONTAINEBLEAU HOTEL" in g["html"] and "TAO Group Hospitality Rewards" not in g["html"]

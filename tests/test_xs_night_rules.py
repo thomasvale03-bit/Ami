@@ -57,7 +57,7 @@ def test_xs_confirmation_shows_terms_in_wynn_section(tmp_path, monkeypatch):
     assert "F - ladies: no cover until 2am\nM - guys: no cover until 1am\nDrinks - open bar until 11pm" in g["text"]
     html = g["html"]
     assert "XS GUEST LIST TERMS" in html and "TEST NIGHT" in html
-    assert html.index("Your Wynn Resorts app reservation") < html.index("XS GUEST LIST TERMS")
+    assert html.index("Accessing Your Reservation") < html.index("XS GUEST LIST TERMS")
 
 
 def test_drinks_na_hidden_and_no_rule_shows_nothing(tmp_path, monkeypatch):
