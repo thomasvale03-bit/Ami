@@ -94,7 +94,7 @@ def test_confirmation_fallback_liv_drais_and_follow_up_use_the_lettering_logo():
     banner = "Save or Screenshot This EMAIL to get in"
     assert banner in liv["html"]
     assert liv["html"].index(banner) < liv["html"].index("<!-- Nights -->")
-    assert 'bgcolor="#1a1508"' in liv["html"]
+    assert 'bgcolor="#19191C"' in liv["html"]
 
     drais = worker_emails.drais_guest_email(
         _req(start_date="2026-11-28", end_date="2026-11-28"),
@@ -103,8 +103,8 @@ def test_confirmation_fallback_liv_drais_and_follow_up_use_the_lettering_logo():
     assert "PLAYMAKER ENTERTAINMENT" in drais["html"]
     assert "GUESTLIST" in drais["html"]
     assert "Playmaker Entertainment" in drais["html"] and "guestlist" in drais["html"]
-    assert 'bgcolor="#111111"' in drais["html"]
-    assert "3px solid #D4AF37" in drais["html"]
+    assert 'bgcolor="#19191C"' in drais["html"]
+    assert "3px solid #D40A2C" in drais["html"]
 
     follow = html_emails.render_follow_up("Mia")
     _assert_playmaker(follow)

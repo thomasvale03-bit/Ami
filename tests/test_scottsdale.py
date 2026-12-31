@@ -306,9 +306,9 @@ class DoorShowBannerTests(unittest.TestCase):
         self.assertIn(self.LINE, html)
         self.assertIn(self.DISCLAIMER, html)
         # Gold high-contrast banner wraps the door-show line.
-        self.assertIn('bgcolor="#D4AF37"', html)
+        self.assertIn('bgcolor="#A50019"', html)
         idx = html.index(self.LINE)
-        self.assertLess(html.rfind('bgcolor="#D4AF37"', 0, idx), idx)
+        self.assertLess(html.rfind('bgcolor="#A50019"', 0, idx), idx)
         self.assertLess(idx, html.index(self.DISCLAIMER))
         self.assertIn(self.LINE.upper(), text)
         self.assertIn(self.DISCLAIMER, text)

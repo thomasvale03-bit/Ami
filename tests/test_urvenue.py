@@ -143,7 +143,7 @@ def test_books_on_urvenue_and_confirms_once(tmp_path, venue, canon):
         assert guest["html"].count("Save or Screenshot This EMAIL to get in") >= 2
         assert "<!-- Ticket-in banner -->" in guest["html"]
         assert guest["html"].index("<!-- Ticket-in banner -->") < guest["html"].index("<!-- Nights -->")
-        assert "border:3px solid #D4AF37" in guest["html"] and "font-size:22px" in guest["html"]
+        assert "border:3px solid #D40A2C" in guest["html"] and "font-size:22px" in guest["html"]
         assert guest["text"].index("Save or Screenshot This EMAIL to get in") < guest["text"].index(
             "You're on the Playmaker Entertainment guest list")
     from config import rules
@@ -765,9 +765,9 @@ def test_ticket_in_banner_helpers():
     compact = we._ticket_in_banner_html(compact=True)
     assert we.TICKET_IN_MARK in top and we.TICKET_IN_MARK not in compact
     assert we.TICKET_IN_LINE in top and we.TICKET_IN_LINE in compact
-    assert "border:3px solid #D4AF37" in top and "border:2px solid #D4AF37" in compact
+    assert "border:3px solid #D40A2C" in top and "border:2px solid #D40A2C" in compact
     assert "font-size:22px" in top and "font-size:18px" in compact
-    assert 'bgcolor="#1a1508"' in top and "linear-gradient(#1a1508,#1a1508)" in top
+    assert 'bgcolor="#19191C"' in top and "linear-gradient(#19191C,#19191C)" in top
     page = "HERO\n    <!-- Nights -->\nNIGHTS"
     out = we._inject_ticket_in_banner(page)
     assert out.index(we.TICKET_IN_MARK) < out.index("<!-- Nights -->")

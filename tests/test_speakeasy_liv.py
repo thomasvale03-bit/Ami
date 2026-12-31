@@ -1036,7 +1036,7 @@ def test_worker_books_liv_on_speakeasy_not_urvenue(tmp_path):
     guest, team = api.sent
     assert "bcc" not in guest
     assert "<!-- Ticket-in banner -->" in guest["html"]
-    assert "border:3px solid #D4AF37" in guest["html"]
+    assert "border:3px solid #D40A2C" in guest["html"]
     assert "Save or Screenshot This EMAIL to get in" in guest["text"]
     assert "Order ID" not in guest["text"] and "SPK-" not in guest["text"]
     assert "Speakeasy Manager" in team["text"] and "FOOTFALL LLC" in team["text"]
@@ -1156,7 +1156,7 @@ def test_speakeasy_confirmation_keeps_gold_ticket_without_team_bcc():
     assert "bcc" not in mail
     assert worker_emails.is_liv(booking)
     assert "<!-- Ticket-in banner -->" in mail["html"]
-    assert "border:3px solid #D4AF37" in mail["html"]
+    assert "border:3px solid #D40A2C" in mail["html"]
     assert "Save or Screenshot This EMAIL to get in" in mail["text"]
     assert "Knolldoll" in mail["text"] and "Order ID" not in mail["text"]
     assert "SPK-ABCDEF12" not in mail["text"]

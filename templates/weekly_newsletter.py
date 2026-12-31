@@ -435,7 +435,7 @@ F = "font-family:Inter,Helvetica,Arial,sans-serif;"
 
 
 def _btn():
-    return (f'<a href="{SIGNUP}" target="_blank" style="display:inline-block;background:#D4AF37;color:#050505;{F}'
+    return (f'<a href="{SIGNUP}" target="_blank" style="display:inline-block;background:#A50019;color:#F2EFEB;{F}'
             'font-size:12px;font-weight:700;line-height:12px;text-decoration:none;padding:10px 12px;'
             'border-radius:6px;">Get on the Guest List</a>')
 
@@ -447,16 +447,16 @@ def _card(p, cid):
                'style="display:block;width:100%;max-width:176px;height:auto;border-radius:8px;"></a>')
     else:
         vis = ('<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>'
-               '<td height="220" align="center" valign="middle" bgcolor="#141008" style="height:220px;'
-               'border:1px solid #D4AF37;border-radius:8px;background:#141008;background-image:'
-               'radial-gradient(circle at 50% 30%,#3a2c08,#0d0d0d 70%);">'
-               f'<p style="margin:0;{F}font-size:10px;letter-spacing:3px;color:#D4AF37;font-weight:700;">'
+               '<td height="220" align="center" valign="middle" bgcolor="#19191C" style="height:220px;'
+               'border:1px solid #D40A2C;border-radius:8px;background:#19191C;background-image:'
+               '#19191C;">'
+               f'<p style="margin:0;{F}font-size:10px;letter-spacing:3px;color:#D40A2C;font-weight:700;">'
                f'LIVE AT {v.upper()}</p><p style="margin:6px 0 0;font-family:\'Playfair Display\',Georgia,serif;'
-               f'font-size:26px;line-height:30px;color:#F5F5F5;font-weight:700;">{a}</p></td></tr></table>')
+               f'font-size:26px;line-height:30px;color:#F2EFEB;font-weight:700;">{a}</p></td></tr></table>')
     return (f'<td class="col" width="33%" valign="top" style="padding:6px;">{vis}'
             f'<p style="margin:8px 0 2px;{F}font-size:10px;line-height:14px;letter-spacing:2px;'
-            f'text-transform:uppercase;color:#D4AF37;font-weight:700;">{_day(p["date"])} &middot; {v}</p>'
-            f'<p style="margin:0 0 8px;{F}font-size:15px;line-height:20px;color:#F5F5F5;font-weight:700;">{a}</p>'
+            f'text-transform:uppercase;color:#D40A2C;font-weight:700;">{_day(p["date"])} &middot; {v}</p>'
+            f'<p style="margin:0 0 8px;{F}font-size:15px;line-height:20px;color:#F2EFEB;font-weight:700;">{a}</p>'
             f'{_btn()}</td>')
 
 
@@ -508,7 +508,7 @@ def _liv_xs_html(liv_xs):
     if not liv_xs or not (liv_xs.get("events") or liv_xs.get("notes")):
         return ""
     H = lambda t: (f'<tr><td style="padding:14px 14px 2px;"><p style="margin:0;{F}font-size:11px;letter-spacing:4px;'
-                   f'text-transform:uppercase;color:#D4AF37;font-weight:700;">{t}</p></td></tr>')
+                   f'text-transform:uppercase;color:#D40A2C;font-weight:700;">{t}</p></td></tr>')
     parts = [H(html.escape(liv_xs_heading(liv_xs)))]
     rows = []
     for e in liv_xs.get("events") or []:
@@ -517,12 +517,12 @@ def _liv_xs_html(liv_xs):
         rules_html = (f'<div style="margin:2px 0 0;{F}font-size:12px;line-height:18px;color:#BDBDBD;">{rules}</div>'
                       if rules else "")
         rows.append(
-            f'<tr><td style="padding:7px 0;border-bottom:1px solid #1f1a0c;">'
-            f'<p style="margin:0;{F}font-size:13px;line-height:18px;color:#F5F5F5;font-weight:700;">{label}</p>'
+            f'<tr><td style="padding:7px 0;border-bottom:1px solid #3A1A22;">'
+            f'<p style="margin:0;{F}font-size:13px;line-height:18px;color:#F2EFEB;font-weight:700;">{label}</p>'
             f'{rules_html}</td></tr>')
     for note in liv_xs.get("notes") or []:
         rows.append(
-            f'<tr><td style="padding:7px 0;border-bottom:1px solid #1f1a0c;{F}font-size:12px;'
+            f'<tr><td style="padding:7px 0;border-bottom:1px solid #3A1A22;{F}font-size:12px;'
             f'line-height:18px;color:#BDBDBD;">{html.escape(note)}</td></tr>')
     cap = html.escape(liv_xs.get("capacity_note") or CAPACITY_NOTE)
     rows.append(
@@ -536,15 +536,15 @@ def render_html(start, end, picks, pick_cids, also, liv_xs=None):
     lineup_block = _lineup_grid(_weekly_lineup_items(liv_xs))
     top = "".join(_card(p, c) for p, c in zip(picks, pick_cids))
     rows = "".join(
-        f'<tr><td valign="top" width="58" style="padding:5px 0;border-bottom:1px solid #1f1a0c;{F}font-size:11px;'
-        f'line-height:17px;color:#D4AF37;font-weight:700;white-space:nowrap;">'
+        f'<tr><td valign="top" width="58" style="padding:5px 0;border-bottom:1px solid #3A1A22;{F}font-size:11px;'
+        f'line-height:17px;color:#D40A2C;font-weight:700;white-space:nowrap;">'
         f'{date.fromisoformat(iso):%a %d}'.upper() + '</td>'
-        f'<td style="padding:5px 0 5px 8px;border-bottom:1px solid #1f1a0c;{F}font-size:12px;line-height:17px;'
+        f'<td style="padding:5px 0 5px 8px;border-bottom:1px solid #3A1A22;{F}font-size:12px;line-height:17px;'
         'color:#BDBDBD;">' + " &middot; ".join(
-            f'<span style="color:#F5F5F5;font-weight:700;">{html.escape(a)}</span> @ {html.escape(v)}'
+            f'<span style="color:#F2EFEB;font-weight:700;">{html.escape(a)}</span> @ {html.escape(v)}'
             for v, a in ev) + '</td></tr>' for iso, ev in also)
     H = lambda t: (f'<tr><td style="padding:14px 14px 2px;"><p style="margin:0;{F}font-size:11px;letter-spacing:4px;'
-                   f'text-transform:uppercase;color:#D4AF37;font-weight:700;">{t}</p></td></tr>')
+                   f'text-transform:uppercase;color:#D40A2C;font-weight:700;">{t}</p></td></tr>')
     names = ", ".join(html.escape(p["artist"]) for p in picks)
     also_block = (H("Also This Week") + '<tr><td style="padding:2px 14px 14px;"><table role="presentation" '
                   f'width="100%" cellpadding="0" cellspacing="0" border="0">{rows}</table></td></tr>') if also else ""
@@ -555,10 +555,10 @@ def render_html(start, end, picks, pick_cids, also, liv_xs=None):
 <body bgcolor="#000000" style="margin:0;background-color:#000000;background-image:linear-gradient(#000000,#000000);">
 <div style="display:none;max-height:0;overflow:hidden;color:#000000;">{names} headline this week. Get on the list.</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#000000" style="background-color:#000000;background-image:linear-gradient(#000000,#000000);"><tr><td align="center" bgcolor="#000000" style="padding:16px 8px;background-color:#000000;">
-<table role="presentation" class="container" width="600" cellpadding="0" cellspacing="0" border="0" bgcolor="#000000" style="width:100%;max-width:600px;background-color:#000000;background-image:linear-gradient(#000000,#000000);border:1px solid #2a2310;border-radius:14px;">
-<tr><td height="4" bgcolor="#D4AF37" style="height:4px;font-size:0;line-height:4px;background:#D4AF37;background-image:linear-gradient(90deg,#AA6C08,#F7DD72,#D4AF37,#AA6C08);border-radius:14px 14px 0 0;"></td></tr>
+<table role="presentation" class="container" width="600" cellpadding="0" cellspacing="0" border="0" bgcolor="#000000" style="width:100%;max-width:600px;background-color:#000000;background-image:linear-gradient(#000000,#000000);border:1px solid #3A1A22;border-radius:14px;">
+<tr><td height="4" bgcolor="#A50019" style="height:4px;font-size:0;line-height:4px;background:#A50019;background-image:#A50019;border-radius:14px 14px 0 0;"></td></tr>
 <tr><td align="center" bgcolor="#000000" style="padding:18px 20px 2px;background-color:#000000;"><img src="{LOGO}" width="300" height="94" alt="Playmaker Entertainment" style="display:block;width:300px;max-width:92%;height:auto;"></td></tr>
-<tr><td align="center" style="padding:8px 20px 6px;"><h1 style="margin:0;font-family:'Playfair Display',Georgia,serif;font-size:30px;line-height:36px;color:#F5F5F5;">This Week in Vegas</h1>
+<tr><td align="center" style="padding:8px 20px 6px;"><h1 style="margin:0;font-family:'Playfair Display',Georgia,serif;font-size:30px;line-height:36px;color:#F2EFEB;">This Week in Vegas</h1>
 <p style="margin:6px 0 0;{F}font-size:14px;line-height:20px;color:#BDBDBD;">Big names, best rooms, and you&rsquo;re on the list.</p></td></tr>
 {H(f"The Lineup &middot; {start:%b} {start.day}&ndash;{end:%b} {end.day}")}
 {lineup_block}
@@ -566,7 +566,7 @@ def render_html(start, end, picks, pick_cids, also, liv_xs=None):
 <tr><td style="padding:0 8px 12px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>{top}</tr></table></td></tr>
 {liv_block}
 {also_block}
-<tr><td align="center" style="padding:14px 20px 18px;border-top:1px solid #2a2310;{F}font-size:12px;line-height:18px;color:#8a8a8a;">Questions? <a href="mailto:{CONTACT}" style="color:#D4AF37;">{CONTACT}</a> &middot; <a href="https://instagram.com/playmaker.entertainment" style="color:#D4AF37;">@playmaker.entertainment</a><br>Playmaker Entertainment &middot; Las Vegas</td></tr>
+<tr><td align="center" style="padding:14px 20px 18px;border-top:1px solid #3A1A22;{F}font-size:12px;line-height:18px;color:#8a8a8a;">Questions? <a href="mailto:{CONTACT}" style="color:#D40A2C;">{CONTACT}</a> &middot; <a href="https://instagram.com/playmaker.entertainment" style="color:#D40A2C;">@playmaker.entertainment</a><br>Playmaker Entertainment &middot; Las Vegas</td></tr>
 </table></td></tr></table></body></html>'''
 
 
