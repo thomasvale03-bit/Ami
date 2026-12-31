@@ -653,26 +653,20 @@ def test_browser_wrong_password_stops_before_anything(site_browser, monkeypatch)
 # --- "There are no items available" + reused bookings (Nov 21 2026) ----------
 
 def test_no_items_nye_liv_falls_back_then_holds_with_ticket_link(tmp_path):
-    """LIV NYE is tickets-only (Tom Nov 28): no guest-list booking or fallback;
-    one tickets email with Tom's NYE tickets link, then the job completes."""
+    """LIV NYE guest list opened (Tom, Dec 31 2026 9:22 AM PT; was tickets-only
+    per Tom Nov 28): no tickets email; a closed list falls back / holds like
+    any other LIV night."""
     class NoItems(FakeUrvenue):
         def add(self, venue, night, guest, **kw):
             raise urvenue.NotOpen("no guest list items", "Tiesto - NYE")
     tao = FakeTao(posted=False)
     s, api, worker = mk(tmp_path, NoItems(), tao)
     s.enqueue("n", raw(venues=["LIV"], start_date="2026-12-31", end_date="2026-12-31"), NOW)
-    assert worker.run_once()["status"] == "done"
+    assert worker.run_once()["status"] == "retry"
     assert tao.submits == []
-    assert len(api.sent) == 1
-    mail = api.sent[0]
-    assert mail["subject"] == "New Year's Eve tickets - all venues"
-    assert mail["bcc"] == TEAM
-    assert "guest list isn't available for New Year's Eve" in mail["text"]
-    assert "tickets.taogroup.com/e/omnia-las-vegas-12-31-2026/tickets" in mail["text"]
-    assert "Calvin Harris at XS Nightclub" in mail["text"]
-    assert "booketing.com/microsite/playmaker/event/719/1115/calvin-harris" in mail["text"]
-    assert s.get("n")["state"] == "done"
-    assert "tickets-only email sent" in (s.get("n")["reason"] or "")
+    assert not any(m["subject"] == "New Year's Eve tickets - all venues" for m in api.sent)
+    assert not any("guest list isn't available for New Year's Eve" in (m.get("text") or "") for m in api.sent)
+    assert "tickets-only" not in (s.get("n")["reason"] or "")
 
 
 def test_no_items_liv_beach_goes_on_hold(tmp_path):

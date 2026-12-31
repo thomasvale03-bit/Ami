@@ -256,10 +256,11 @@ def test_dec31_vegas_is_tickets_only_with_every_event_tom_is_selling():
     # Tom (Dec 30 2026): Hakkasan, Marquee Nightclub, and TAO Nightclub NYE
     # guest lists are open; OMNIA and every other Vegas club stay tickets-only.
     for open_venue in ("Hakkasan Nightclub", "Marquee Nightclub", "TAO Nightclub",
-                       "Drai's After Hours", "Drai's", "drais", "Dria's After Hours"):
+                       "Drai's After Hours", "Drai's", "drais", "Dria's After Hours",
+                       "LIV Nightclub", "LIV", "LIV Las Vegas"):
         assert rules.date_tickets_only(d, open_venue) is None
     for venue in ("OMNIA Nightclub", "OMNIA Dayclub",
-                  "JEWEL Nightclub", "LIV Nightclub", "XS Nightclub",
+                  "JEWEL Nightclub", "XS Nightclub",
                   "ZOUK Nightclub", "Marquee Dayclub"):
         policy = rules.date_tickets_only(d, venue)
         assert policy is not None

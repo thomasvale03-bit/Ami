@@ -665,12 +665,19 @@ def guest_names(guest):
     return first, last
 
 
-def internal_note(guest, ref):
+def internal_note(guest, ref, night=None, venue=None):
     """Email and ref in the internal note so a duplicate name can be told apart.
     The form has no email field. Empty when neither is known."""
     email = (guest.get("email") or "").strip()
     ref = (ref or "").strip()
-    return " ".join(part for part in (email, ref) if part)
+    parts = [part for part in (email, ref) if part]
+    # Tom, Dec 31 2026: LIV NYE guest list is for ladies only; guys get
+    # reduced cover. Speakeasy has no reduced-cover field, so record it here.
+    night = str(night or guest.get("night") or guest.get("date") or "")[:10]
+    venue = str(venue or guest.get("venue") or "LIV Nightclub")
+    if night == "2026-12-31" and "liv" in venue.lower() and "beach" not in venue.lower():
+        parts.append("NYE: ladies on guest list; guys reduced cover")
+    return " ".join(parts)
 
 
 def _wait(page, ms=None):
@@ -1300,7 +1307,7 @@ def _add_liv_on_page(page, venue, night, guest, *, ref, rehearse=False,
         add_new.click()
         modal = page.get_by_role("dialog")
         modal.wait_for(timeout=15000)
-        fill_guest_modal(modal, first, last, male, female, internal_note(guest, ref), night)
+        fill_guest_modal(modal, first, last, male, female, internal_note(guest, ref, night, venue), night)
         shot = _shot(page, screenshot_path)
         if rehearse:
             _cancel(modal)

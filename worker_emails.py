@@ -192,6 +192,21 @@ def _liv_day(iso):
     return f"{d.strftime('%A %b')} {d.day}"
 
 
+LIV_NYE_DATE = "2026-12-31"
+# Tom, Dec 31 2026 9:22 AM PT: LIV NYE guest list is open for ladies only;
+# guys get reduced cover. Guest wording avoids free/comp/complimentary.
+LIV_NYE_LINES = ("NYE guest list is for ladies only.", "Guys get reduced cover.")
+LIV_NYE_UPDATE_NOTE = (
+    "Great news \u2014 the LIV Nightclub NYE guest list is now open, and you're on the list! "
+    "The NYE guest list is for ladies only; guys get reduced cover. "
+    "Please disregard our earlier tickets-only email."
+)
+
+
+def is_liv_nye(b):
+    return (b or {}).get("venue") == "LIV Nightclub" and str((b or {}).get("date") or "") == LIV_NYE_DATE
+
+
 def liv_nights(bookings, rules=None):
     """[(venue, [(night label lines...)], ...)] per LIV venue, Tom's format.
     Terms only from the rules file (never guessed)."""
@@ -207,6 +222,15 @@ def liv_nights(bookings, rules=None):
             rule = liv_rules.for_night(venue, b["date"], rules)
             event = rule.get("event") or (b.get("event") or "").strip()
             lines = [f"{_liv_day(b['date'])}" + (f" - {event}" if event else "")]
+            if is_liv_nye(b):
+                # Ladies-only NYE guest list; never print the rules file's
+                # "Comp to start" wording to the guest.
+                lines += list(LIV_NYE_LINES)
+                if rule.get("cutoff"):
+                    lines.append(f"Guestlist til {rule['cutoff']}")
+                lines.append("Doors at 10 PM. Subject to capacity.")
+                blocks.append(lines)
+                continue
             if rule.get("men"):
                 lines.append(f"M - {rule['men']}")
             if rule.get("women"):
@@ -609,6 +633,8 @@ def guest_email(request, bookings, update=False, pending=None, raw=None):
     if gg:
         liv_text = _liv_for_guestlistgo(liv_text)
     ticket_top = (ticket_in_text() + "\n\n") if liv_text else ""
+    liv_nye_update = bool(update and any(is_liv_nye(b) for b in bookings))
+    update_note = LIV_NYE_UPDATE_NOTE if liv_nye_update else UPDATE_NOTE
     lines = []
     for b in sorted(bookings, key=lambda b: (b["date"], b["venue"])):
         event = (b.get("event") or "").strip()
@@ -627,7 +653,7 @@ def guest_email(request, bookings, update=False, pending=None, raw=None):
     contact = GUESTLISTGO_CONTACT if gg else "Questions? Email info@playmakerentertainment.com"
     text = "\n\n".join([
         f"Hi {first},",
-        ticket_top + ((UPDATE_NOTE + "\n\n") if update else "")
+        ticket_top + ((update_note + "\n\n") if update else "")
         + (("\n".join(dict.fromkeys(reroutes)) + "\n\n") if reroutes else "")
         + f"You're on the {who} guest list. Here's what you're set for:\n" + "\n".join(lines)
         + "\n\n" + CAPACITY_LINE
@@ -645,7 +671,7 @@ def guest_email(request, bookings, update=False, pending=None, raw=None):
     fallback_nights = [html_emails._short_date(b["date"]) for b in bookings if b.get("fallback")]
     html = html_emails.render_confirmation(
         first, rows, html_emails.party_size(request["female_count"], request["male_count"]),
-        " ".join(x for x in ((UPDATE_NOTE if update else ""), split_note(bookings), waiting) if x) or None,
+        " ".join(x for x in ((update_note if update else ""), split_note(bookings), waiting) if x) or None,
         fallback_nights=fallback_nights or None,
         fallback_headline=" ".join(dict.fromkeys(reroutes)) or None)
     html = _urvenue_html(html, bookings, request["email"], rules)
