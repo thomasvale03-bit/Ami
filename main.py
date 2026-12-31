@@ -120,6 +120,31 @@ def _posh_order_already_confirmed(service, order_id, message_id):
         return False
 
 
+def hold_scottsdale_guessed_date(message_id, raw, dry_run):
+    """Scottsdale Posh order whose night could not be verified: no guest
+    confirmation, no team summary, ledger row left as needs_review."""
+    posh_info = raw.get("posh") or {}
+    name = (raw.get("name") or "").strip()
+    venue = ", ".join(raw.get("venues") or []) or posh_info.get("event_name") or ""
+    log.warning("%s: Scottsdale Posh order %s night %s is a guess (%s); holding for review, "
+                "no guest confirmation and no team summary sent",
+                message_id, posh_info.get("order_number") or "(none)", raw.get("start_date"),
+                posh_info.get("night_rule") or posh_webhook.REVIEW_RULE)
+    if not dry_run:
+        try:
+            existing = job_tracker.get(message_id)
+            if existing is None:
+                job_tracker.record(message_id, order_id=posh_info.get("order_number") or "", guest=name,
+                                   email=raw.get("email") or "", venue=venue,
+                                   dates=[raw.get("start_date")] if raw.get("start_date") else [],
+                                   email_only=True, status="needs_review")
+            elif not existing.get("done_at"):
+                job_tracker.update(message_id, status="needs_review")
+        except Exception:  # noqa: BLE001 - the hold itself must not fail
+            log.exception("%s: could not record held Scottsdale order", message_id)
+    return gmail_client.EXCEPTION_LABEL
+
+
 def handle_scottsdale_request(service, message_id, raw, dry_run):
     """Automatically send the branded Scottsdale confirmation (Riot House,
     Almost Famous, El Hefe, Cake Nightclub, Maya Dayclub) without routing to
@@ -1536,6 +1561,11 @@ def _handle_message(service, message_id, dry_run, labels, allowlist=None):
                 _close_stuck_email_only(message_id, confirmed=False)
                 return gmail_client.PROCESSED_LABEL
             _WEBSITE_REFS_SEEN.add(raw["form_ref"])
+        if posh.is_posh_order(raw) and posh_webhook.is_webhook_signup(body) and posh_webhook.needs_review(body):
+            # The night is a guess (Posh lookup failed). Do not email the guest
+            # and do not send the team "Signed up" summary (MrBlack intake);
+            # hold the order for review instead.
+            return hold_scottsdale_guessed_date(message_id, raw, dry_run)
         log.info("%s: Scottsdale venue %s; sending Scottsdale confirmation (no TAO Vegas)", message_id, raw.get("venues"))
         return handle_scottsdale_request(service, message_id, raw, dry_run)
 
@@ -1603,6 +1633,11 @@ def _handle_message(service, message_id, dry_run, labels, allowlist=None):
 
     venue_problem = non_vegas_venue_problem(raw)
     if venue_problem == "scottsdale":
+        if posh.is_posh_order(raw) and posh_webhook.is_webhook_signup(body) and posh_webhook.needs_review(body):
+            # The night is a guess (Posh lookup failed). Do not email the guest
+            # and do not send the team "Signed up" summary (MrBlack intake);
+            # hold the order for review instead.
+            return hold_scottsdale_guessed_date(message_id, raw, dry_run)
         log.info("%s: Scottsdale venue %s; sending Scottsdale confirmation (no TAO Vegas)", message_id, raw.get("venues"))
         return handle_scottsdale_request(service, message_id, raw, dry_run)
     if venue_problem == "unknown":

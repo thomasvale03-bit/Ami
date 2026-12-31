@@ -521,8 +521,73 @@ def _weekly_probe(event_id, purchased_utc, get, tried, event_start=None, event_e
     return None
 
 
+FORWARD_SCAN_DAYS = int(os.environ.get("POSH_LOOKUP_FORWARD_DAYS", "75"))
+# Leave this many fetches of the budget for the existing candidate search
+# after a forward scan that did not find the target.
+FORWARD_SCAN_RESERVE = 0
+
+
+def _same_event_base(slug, event_name, event_id):
+    """True when slug belongs to this order's event name or a known series base."""
+    base, _t = _base_and_time(slug)
+    if not base:
+        return False
+    known = set(name_bases(event_name)) | set(series_bases(event_id))
+    return base in known
+
+
+def _forward_scan(event_id, slug, purchased_utc, get, tried, scanned):
+    """Walk later dates of the same slug base and end time, matching the
+    child page's own event id.
+
+    El Hefe (and similar) child events are minted separately, so they do not
+    share an ObjectId series prefix, and the sibling carousel only lists the
+    next few weeks. Once a real page of this event's slug base is open, its
+    end-time suffix is known, and later dates can be opened directly.
+    Only an exact event-id match is accepted.
+    """
+    if purchased_utc is None or slug in scanned:
+        return None
+    base, end_time = _base_and_time(slug)
+    m = SLUG_TAIL_RE.search(slug)
+    if not base or not end_time or not m:
+        return None
+    scanned.add(slug)
+    try:
+        first = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+    start_day = min(first, (purchased_utc - timedelta(days=1)).date())
+    for offset in range(0, FORWARD_SCAN_DAYS + 2):
+        if getattr(get, "left", 1) <= FORWARD_SCAN_RESERVE:
+            return None
+        d = start_day + timedelta(days=offset)
+        cand = f"{base}-{d.year}-{d.month}-{d.day}-{end_time}"
+        if cand in tried:
+            continue
+        page = get(cand)
+        tried.add(cand)
+        if not page:
+            continue
+        pid = page_event_id(page)
+        if pid:
+            _learn({pid: page_slug(page) or cand})
+        if pid == event_id:
+            log.info("Posh lookup for %s found by date scan: %s", event_id, cand)
+            return page_start(page)
+        found = siblings(page)
+        if event_id in found and found[event_id] != (page_slug(page) or cand):
+            target_slug = found[event_id]
+            target = get(target_slug)
+            tried.add(target_slug)
+            if target and page_event_id(target) in (None, event_id):
+                return page_start(target)
+    return None
+
+
 def _resolve(event_id, event_name, purchased_utc, get, event_start=None, event_end=None):
     tried = set()
+    scanned = set()
     key = series_key(event_id)
 
     def open_target(slug):
@@ -547,6 +612,7 @@ def _resolve(event_id, event_name, purchased_utc, get, event_start=None, event_e
         tried.add(slug)
         if not html:
             continue
+        scanned_here = False
         for _hop in range(4):
             found = siblings(html)
             _learn(found)
@@ -554,6 +620,11 @@ def _resolve(event_id, event_name, purchased_utc, get, event_start=None, event_e
                 if found[event_id] == page_slug(html):
                     return page_start(html)
                 return open_target(found[event_id])
+            if not scanned_here and _same_event_base(page_slug(html) or slug, event_name, event_id):
+                scanned_here = True
+                start = _forward_scan(event_id, page_slug(html) or slug, purchased_utc, get, tried, scanned)
+                if start:
+                    return start
             for ext_slug in _extrapolate_beyond_carousel(found, event_id, key):
                 if ext_slug in tried:
                     continue

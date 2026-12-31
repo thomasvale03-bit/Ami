@@ -358,11 +358,21 @@ def resolve_night(payload, lookup=None):
                             event_name=payload.get("event_name"))
     if how == "recurring_next_occurrence":
         how = REVIEW_RULE
+    elif how != "custom_field" and payload.get("event_id") and lookup_enabled():
+        # The child event's own page could not be read, so event_start is only
+        # the series anchor Posh sends (El Hefe Jan 29 2027 orders were dated
+        # Dec 30 this way, labeled "event_start"). Treat it as a guess too.
+        # A date the guest typed (custom_field) is kept.
+        how = UNVERIFIED_RULE
     return night, how, None
 
 
+UNVERIFIED_RULE = "lookup_failed_needs_review"
+
+
 def needs_review(body):
-    return f"Night Rule: {REVIEW_RULE}" in (body or "")
+    body = body or ""
+    return f"Night Rule: {REVIEW_RULE}" in body or f"Night Rule: {UNVERIFIED_RULE}" in body
 
 
 # --- orders already booked outside AMY (hand recon) -------------------------

@@ -101,8 +101,12 @@ class WebhookNightTests(unittest.TestCase):
         self.assertTrue(pw.needs_review(pw.to_signup_text(series_payload(), night, how)))
 
     def test_future_one_off_without_lookup_is_not_review(self):
+        # Dec 31 2026: a failed lookup labeled "event_start" dated El Hefe
+        # Jan 29 2027 orders as Dec 30 (series anchor still ahead of an early
+        # purchase). Without the child page the date is unverified.
         _, how, _ = pw.resolve_night(series_payload(event_start="2026-10-17T22:30:00Z"), lookup=lambda *a: None)
-        self.assertEqual(how, "event_start")
+        self.assertEqual(how, pw.UNVERIFIED_RULE)
+        self.assertTrue(pw.needs_review(pw.to_signup_text(series_payload(), date(2026, 10, 17), how)))
 
     def test_lookup_exception_falls_back(self):
         def boom(*a):
