@@ -48,3 +48,9 @@ def test_other_liv_nights_keep_rules_file_terms():
     b = [{"venue": "LIV Nightclub", "date": "2027-01-02", "system": "speakeasy", "order_id": "SPK-X"}]
     p = worker_emails.guest_email(dict(REQ, start_date="2027-01-02", end_date="2027-01-02"), b, raw={})
     assert "ladies only" not in p["text"]
+
+
+def test_liv_nye_thursday_counts_as_an_open_night():
+    # Without this the worker treats Thursday LIV as dark and falls back to a TAO club.
+    assert rules.venue_open_on("LIV Nightclub", date(2026, 12, 31)) is True
+    assert rules.venue_open_on("LIV Nightclub", date(2027, 1, 7)) is False

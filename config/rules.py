@@ -370,6 +370,7 @@ VENUE_SCHEDULE = {
     # Thomas (Dec 24 2026, 2:39 PM Vegas): normal week LIV is open Friday,
     # Saturday and Sunday.
     "LIV Nightclub": {"status": "verified", "days": ["Friday", "Saturday", "Sunday"],
+                      "open_dates": ["2026-12-31"],  # NYE Thursday guest list open, ladies only (Tom, Dec 31 2026)
                       "doors": None, "closes": None},
     # Thomas (Dec 24 2026, 2:39 PM Vegas): normal week ZOUK is open Friday and
     # Saturday. A closed / no-list night in zouk-night-rules.json still wins.
