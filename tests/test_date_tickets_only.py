@@ -255,11 +255,12 @@ def test_dec31_vegas_is_tickets_only_with_every_event_tom_is_selling():
     d = date(2026, 12, 31)
     # Tom (Dec 30 2026): Hakkasan, Marquee Nightclub, and TAO Nightclub NYE
     # guest lists are open; OMNIA and every other Vegas club stay tickets-only.
-    for open_venue in ("Hakkasan Nightclub", "Marquee Nightclub", "TAO Nightclub"):
+    for open_venue in ("Hakkasan Nightclub", "Marquee Nightclub", "TAO Nightclub",
+                       "Drai's After Hours", "Drai's", "drais", "Dria's After Hours"):
         assert rules.date_tickets_only(d, open_venue) is None
     for venue in ("OMNIA Nightclub", "OMNIA Dayclub",
                   "JEWEL Nightclub", "LIV Nightclub", "XS Nightclub",
-                  "Drai's After Hours", "Marquee Dayclub"):
+                  "ZOUK Nightclub", "Marquee Dayclub"):
         policy = rules.date_tickets_only(d, venue)
         assert policy is not None
         assert not policy.get("url")
@@ -390,3 +391,65 @@ def test_worker_books_dec31_open_guest_lists_without_mdc(tmp_path, venue):
     assert len(ev["bookings"]) == 1
     assert ev["bookings"][0]["venue"] == venue
     assert not ev.get("tickets_only")
+
+
+def test_drais_nye_confirmation_uses_10pm_to_12am_window():
+    req = {
+        "first_name": "Donell",
+        "last_name": "Leonce",
+        "email": "guest@example.invalid",
+        "start_date": "2026-12-31",
+        "end_date": "2026-12-31",
+        "female_count": 3,
+        "male_count": 6,
+    }
+    bookings = [{"venue": "Drai's After Hours", "date": "2026-12-31"}]
+    pm = worker_emails.drais_guest_email(req, bookings, raw={"brand": "playmaker"})
+    assert "10 PM" in pm["text"] and "12 AM" in pm["text"]
+    assert "10 PM" in pm["html"] and "12 AM" in pm["html"]
+    assert "FREE until 3 AM" not in pm["text"] and "FREE until 3 AM" not in pm["html"]
+    assert "Doors open at 1 AM" not in pm["html"] and "doors open at 1 AM" not in pm["text"]
+    assert "Arrive before 3 AM" not in pm["html"]
+    assert "Free champagne for ladies, 1-2 AM" in pm["text"]
+    assert "1&ndash;2 AM" in pm["html"]
+
+    # Updated confirmation for guests who previously got tickets-only email
+    pm_upd = worker_emails.drais_guest_email(req, bookings, raw={"brand": "playmaker"}, update=True)
+    assert pm_upd["subject"].startswith("Updated: You're on the list: Drai's After Hours")
+    assert "guest list is now open" in pm_upd["text"]
+    assert "guest list is now open" in pm_upd["html"]
+
+    # GuestlistGo brand also shows 10 PM-12 AM and keeps brand separation
+    gg = worker_emails.drais_guest_email(req, bookings, raw={"source": "guestlistgo"}, update=True)
+    assert gg["from"] == "confirmations@guestlistgo.me"
+    assert "10 PM" in gg["text"] and "12 AM" in gg["text"]
+    assert "FREE until 3 AM" not in gg["html"]
+    assert "playmaker" not in (gg["text"] + gg["html"]).lower()
+
+    # Non-NYE night still uses regular 1 AM / 3 AM hours
+    req_jan1 = dict(req, start_date="2027-01-01", end_date="2027-01-01")
+    reg = worker_emails.drais_guest_email(req_jan1, [{"venue": "Drai's After Hours", "date": "2027-01-01"}])
+    assert "FREE until 3 AM" in reg["text"] and "FREE until 3 AM" in reg["html"]
+    assert "Arrive before 3 AM." in reg["html"]
+
+
+@pytest.mark.parametrize("venue", ["Drai's After Hours", "Drai's"])
+def test_worker_books_dec31_drais_as_guest_list_not_tickets_only(tmp_path, venue):
+    s, api, worker = make(tmp_path, tao=FakeTao(posted=True, dayclubs=True))
+    s.enqueue("drais-nye", raw(start_date="2026-12-31", end_date="2026-12-31",
+                               venues=[venue]), 1)
+    result = worker.run_once()
+    assert result["status"] == "done", result
+    assert s.get("drais-nye")["state"] == "done"
+    assert worker.tao.submits == []
+    ev = s.get("drais-nye")["metadata"]["evidence"]
+    assert not ev.get("tickets_only")
+    assert len(ev["bookings"]) == 1
+    assert ev["bookings"][0]["system"] == "email_only"
+    assert len(api.sent) == 2
+    guest_mail = next(e for e in api.sent if e["to"] == "guest@example.invalid")
+    team_mail = next(e for e in api.sent if e["to"] == TEAM)
+    assert "Drai's After Hours" in guest_mail["subject"]
+    assert "10 PM" in guest_mail["html"] and "12 AM" in guest_mail["html"]
+    assert "FREE until 3 AM" not in guest_mail["html"]
+    assert "Drai's AH" in team_mail["subject"]

@@ -797,12 +797,55 @@ DRAIS_GG_DETAILS = """<tr><td align="center" style="padding:0 32px 8px 32px;font
 """
 
 
-def _drais_html(first, nights, party, brand="playmaker"):
-    page = html_emails.render_confirmation(first, nights, party)
+DRAIS_NYE_DATE = "2026-12-31"
+DRAIS_NYE_UPDATE_NOTE = (
+    "Great news — the Drai's After Hours NYE guest list is now open, and you're on the list! "
+    "Please disregard our earlier tickets-only email."
+)
+
+
+def _drais_dates(bookings):
+    return sorted({str(b.get("date") or "") for b in (bookings or ()) if b.get("date")})
+
+
+def _apply_drais_nye_html(details, page, dates):
+    if DRAIS_NYE_DATE not in dates:
+        return details, page.replace("Follow the steps to grab your passes before you head out.", "Arrive before 3 AM.")
+    if dates == [DRAIS_NYE_DATE]:
+        details = (details
+                   .replace("Doors open at 1 AM", "NYE 2027 &middot; Guest list 10 PM&ndash;12 AM")
+                   .replace("FREE until 3 AM", "FREE 10 PM&ndash;12 AM")
+                   .replace("Reduced cover after 3 AM", "Reduced cover after 12 AM"))
+        return details, page.replace("Follow the steps to grab your passes before you head out.",
+                                     "NYE guest list hours: arrive between 10 PM and 12 AM.")
+    nye_line = ('<p style="margin:0 0 10px 0;"><strong style="color:#D4AF37;">NYE (Thu Dec 31):</strong> '
+                'Guest list 10 PM&ndash;12 AM (arrive before 12 AM; reduced cover after 12 AM)</p>')
+    details = details.replace("<p style=\"margin:0 0 14px 0;\">Reduced cover after 3 AM</p>",
+                              "<p style=\"margin:0 0 10px 0;\">Reduced cover after 3 AM</p>\n" + nye_line)
+    return details, page.replace("Follow the steps to grab your passes before you head out.",
+                                 "Arrive before 3 AM (NYE Thu Dec 31: 10 PM–12 AM).")
+
+
+def _apply_drais_nye_text(text_block, dates):
+    if DRAIS_NYE_DATE not in dates:
+        return text_block
+    if dates == [DRAIS_NYE_DATE]:
+        return (text_block
+                .replace("doors open at 1 AM", "NYE 2027 - guest list 10 PM-12 AM")
+                .replace("FREE until 3 AM", "FREE 10 PM-12 AM")
+                .replace("Reduced cover after 3 AM", "Reduced cover after 12 AM"))
+    return text_block.replace(
+        "Reduced cover after 3 AM",
+        "Reduced cover after 3 AM\nNYE (Thu Dec 31): Guest list 10 PM-12 AM (arrive before 12 AM; reduced cover after 12 AM)",
+    )
+
+
+def _drais_html(first, nights, party, brand="playmaker", dates=(), update_note=None):
+    page = html_emails.render_confirmation(first, nights, party, closed_note=update_note)
     a, b = page.index("<!-- How to get passes -->"), page.index("<!-- Before you go -->")
     details = DRAIS_GG_DETAILS if brand == "guestlistgo" else html_emails._read("partials/drais_details.html")
+    details, page = _apply_drais_nye_html(details, page, list(dates))
     page = page[:a] + details + page[b:]
-    page = page.replace("Follow the steps to grab your passes before you head out.", "Arrive before 3 AM.")
     if brand == "guestlistgo":
         return html_emails.apply_guestlistgo_chrome(page, venue_name="Drai's After Hours")
     page = (page.replace("https://booketing.com/microsite/pme/", "https://speakeasygo.com/ms/playmaker")
@@ -810,29 +853,36 @@ def _drais_html(first, nights, party, brand="playmaker"):
     return page
 
 
-def drais_guest_email(request, bookings, raw=None):
+def drais_guest_email(request, bookings, raw=None, update=False):
     gg = hold_brand(raw) == "guestlistgo"
     brand = "guestlistgo" if gg else "playmaker"
     first = request.get("first_name") or "there"
+    dates = _drais_dates(bookings)
     nights = [(html_emails._short_date(b["date"]), DRAIS_VENUE, None)
               for b in sorted(bookings, key=lambda b: b["date"])]
     night_lines = "\n".join(f"{d} - {v}" for d, v, _ in nights)
+    update_note = DRAIS_NYE_UPDATE_NOTE if (update and DRAIS_NYE_DATE in dates) else (UPDATE_NOTE if update else None)
+    intro = f"Hi {first},\n\n{update_note}\n\nYou're on the list for:\n" if update_note else f"Hi {first},\n\nYou're on the list for:\n"
     if gg:
-        text = (f"Hi {first},\n\nYou're on the list for:\n" + night_lines
+        text = (intro + night_lines
                 + "\n\n" + CAPACITY_LINE
-                + "\n\n" + DRAIS_GG_TEXT
+                + "\n\n" + _apply_drais_nye_text(DRAIS_GG_TEXT, dates)
                 + "\n\n" + GUESTLISTGO_CONTACT + "\n\nGuestlistGo")
     else:
-        text = (f"Hi {first},\n\nYou're on the list for:\n" + night_lines
+        text = (intro + night_lines
                 + "\n\n" + CAPACITY_LINE
-                + "\n\n" + DRAIS_TEXT + "\n\nTickets & VIP Tables: https://speakeasygo.com/ms/playmaker"
+                + "\n\n" + _apply_drais_nye_text(DRAIS_TEXT, dates)
+                + "\n\nTickets & VIP Tables: https://speakeasygo.com/ms/playmaker"
                 "\n\nQuestions? Email info@playmakerentertainment.com\n\nPlaymaker Entertainment")
-    html = _drais_html(first, nights, html_emails.party_size(request["female_count"], request["male_count"]), brand)
+    html = _drais_html(first, nights, html_emails.party_size(request["female_count"], request["male_count"]),
+                       brand, dates=dates, update_note=update_note)
     for body in (html, text):
         low = body.lower()
         if LINE_PRIORITY_RE.search(body) or "discount" in low:
             raise ValueError("Drai's email must not promise line-jumping or discounts")
     subject = drais_guest_subject(request["start_date"], request["end_date"], brand)
+    if update:
+        subject = f"Updated: {subject}"
     # Thomas, Dec 3 2026: no team@ BCC on "You're on the list:" guest emails.
     payload = {"to": request["email"], "subject": subject, "text": text, "html": html,
                "dedupe_query": f'to:{request["email"]} subject:"{subject}"'}

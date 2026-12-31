@@ -170,6 +170,8 @@ VENUE_ALIASES = {
     "drai’s": "Drai's",
     "dria's": "Drai's",  # common Posh typo ("Guestlist | Dria's After Hours")
     "drias": "Drai's",
+    "dria's after hours": "Drai's After Hours",
+    "drias after hours": "Drai's After Hours",
 }
 
 
@@ -863,7 +865,7 @@ def date_tickets_only(date_obj, requested_venue=None):
             return None
         if applies and canon not in applies:
             return None
-        if excluded and canon in excluded:
+        if excluded and (canon in excluded or (is_drais(canon) and any(is_drais(v) for v in excluded))):
             return None
     elif applies:
         # Venue-scoped night: do not treat the whole date as tickets-only
