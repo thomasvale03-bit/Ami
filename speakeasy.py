@@ -640,6 +640,11 @@ def footer_total(text):
     if matches:
         return int(matches[-1])
     matches = re.findall(r"\bTotal\b\s*[:\-]?\s*(\d+)", text or "", re.I)
+    if matches:
+        return int(matches[-1])
+    # Speakeasy's footer puts the number on the line above the word Total
+    # ("73\nTotal"). Read that number.
+    matches = re.findall(r"(?m)^\s*(\d+)\s*\n\s*Total\s*$", text or "", re.I)
     return int(matches[-1]) if matches else None
 
 
@@ -651,6 +656,76 @@ def added_confirmed(before, after, first, last):
         return True
     before_total, after_total = footer_total(before), footer_total(after)
     return before_total is not None and after_total is not None and after_total > before_total
+
+
+def _guest_row_in(rows, first, last, ref=""):
+    """The row for this guest, preferring the one whose note carries this ref."""
+    name = re.sub(r"\s+", " ", f"{first or ''} {last or ''}".strip()).lower()
+    if not name:
+        return ""
+    hits = [r for r in rows if name in re.sub(r"\s+", " ", str(r or "")).lower()]
+    ref = (ref or "").strip().lower()
+    if ref:
+        # With a ref, only the row whose note carries it is this booking; a
+        # same-name guest from another sign-up does not confirm this save.
+        for row in hits:
+            if ref in str(row or "").lower():
+                return row
+        return ""
+    return hits[0] if hits else ""
+
+
+def _rows_after_scroll(page):
+    """Every guest-list row, scrolling the virtual list to the end. Read-only."""
+    seen, keys = [], set()
+    for _ in range(60):
+        snap = page.evaluate(_SNAPSHOT_GUEST_LIST_JS) or {}
+        if not isinstance(snap, dict):
+            break
+        for row in snap.get("rows") or []:
+            key = re.sub(r"\s+", " ", str(row or "")).strip()
+            if key and key not in keys:
+                keys.add(key)
+                seen.append(key)
+        if bool(snap.get("atEnd", True)):
+            break
+        page.evaluate(_SCROLL_GUEST_LIST_JS)
+        _wait(page, 150)
+    return seen
+
+
+def find_guest_row(page, first, last, ref=""):
+    """Find this guest's row wherever it is in the list. Read-only: never
+    clicks Add new or Save Guest List.
+
+    The list is alphabetical and virtualized, so body text only holds the
+    rendered rows (usually the top). Uses the "Search name" box when the page
+    has one, then scrolls the whole list if the guest was not found. Returns
+    the row text, or "" when the guest is not on the list.
+    """
+    try:
+        box = page.get_by_placeholder("Search name")
+        if box.count():
+            box = box.first
+            try:
+                box.fill(f"{first or ''} {last or ''}".strip())
+                _wait(page, 1200)
+                rows = _rows_after_scroll(page)
+            finally:
+                try:
+                    box.fill("")
+                    _wait(page, 500)
+                except Exception:  # noqa: BLE001
+                    pass
+            row = _guest_row_in(rows, first, last, ref)
+            if row:
+                return row
+    except Exception:  # noqa: BLE001 - fall back to scrolling the full list
+        pass
+    try:
+        return _guest_row_in(_rows_after_scroll(page), first, last, ref)
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def guest_names(guest):
@@ -1333,10 +1408,16 @@ def _add_liv_on_page(page, venue, night, guest, *, ref, rehearse=False,
             except Exception as exc:  # noqa: BLE001
                 raise SubmissionUncertain(
                     f"could not re-read the list after Save Guest List ({type(exc).__name__})") from exc
+        found_row = ""
         if not added_confirmed(before, after, first, last):
+            # The rendered body only shows the top of the alphabetical,
+            # virtualized list: look for this guest's row (by name, and this
+            # ref in its note) anywhere in the list before giving up.
+            found_row = find_guest_row(page, first, last, ref)
+        if not added_confirmed(before, after, first, last) and not found_row:
             raise SubmissionUncertain(
                 "clicked Save Guest List once but the guest's row is not visible and the count did not increase")
-        row = next((line.strip() for line in after.splitlines()
+        row = found_row or next((line.strip() for line in after.splitlines()
                     if f"{first} {last}".strip().lower() in line.lower()), f"{first} {last}".strip())
         shot = _shot(page, screenshot_path) or shot
         return {"verified": True, "confirmation_id": confirmation_ref(ref, venue, night),
