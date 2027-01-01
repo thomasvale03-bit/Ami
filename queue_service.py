@@ -216,9 +216,13 @@ def source_policy(ref, raw, today):
         if int(raw.get('male_count') or 0) + int(raw.get('female_count') or 0) < 1:
             return 'Party size missing; manual review required'
         venues = [rules.normalize_venue_name(v) for v in raw.get('venues', [])]
+        if venues and all(rules.is_mrblack_venue(v) for v in venues):
+            # Riot House & El Hefe (Scottsdale): added automatically on MrBlack
+            # by the PC other-venues worker (Tom, Dec 31 2026). Never TAO.
+            return ''
         if venues and all(rules.scottsdale_venue([v]) for v in venues):
-            # Scottsdale has no booking integration: never routed to TAO. The
-            # guest is on the venue's door list by event date (GET
+            # Other Scottsdale venues have no booking integration: never routed to TAO.
+            # The guest is on the venue's door list by event date (GET
             # /queue/door-list) and the Fri/Sat 7:43 PM team list.
             return SCOTTSDALE_REASON
         if any(rules.scottsdale_venue([v]) for v in venues):
@@ -512,6 +516,9 @@ def validate_completion(raw, metadata, require_team_receipt=True):
                 receipts = evidence.get('email_receipts')
                 if not isinstance(receipts, list) or not receipts:
                     raise Conflict(f'{label}: guest and team email receipts required')
+            elif rules.is_mrblack_venue(venue) and not fallback:
+                if record.get('system') != 'mrblack' or not record.get('order_id'):
+                    raise Conflict(f'{venue} receipt must be mrblack with an actual reservation ID')
             elif not record.get('order_id'):
                 raise Conflict('Actual order ID required')
             if fallback:
@@ -536,7 +543,8 @@ def validate_completion(raw, metadata, require_team_receipt=True):
             if evidence.get('email_receipts'):
                 raise Conflict('confirmation_deferred conflicts with email receipts')
             return {'venue_changes': venue_changes}
-        if not drais or evidence.get('email_receipts') or fallbacks:
+        mrblack_only = bool(venues) and all(rules.is_mrblack_venue(v) for v in venues)
+        if (not drais and not mrblack_only) or evidence.get('email_receipts') or fallbacks:
             receipts = evidence.get('email_receipts')
             if not isinstance(receipts, list) or not receipts or any(not isinstance(r, dict) or not r.get('id') for r in receipts):
                 raise Conflict('Actual email send receipts required before completion')

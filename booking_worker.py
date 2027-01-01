@@ -261,6 +261,14 @@ class SpeakeasyBooker:
                                        screenshot_path=screenshot_path, before_submit=before_submit)
 
 
+class MrBlackBooker:
+    """MrBlack (themrblack.com): Riot House & El Hefe (Scottsdale). See mrblack.add_guest."""
+
+    def book(self, venue, night, guest, *, ref, rehearse=False):
+        import mrblack
+        return mrblack.add_guest(venue, night, guest, ref=ref, rehearse=rehearse)
+
+
 def _shot(page, path):
     if not path:
         return None
@@ -606,11 +614,12 @@ def _split_party(party, capacity, max_parts=8):
 class Worker:
     def __init__(self, api, ledger, tao=None, drais=None, *, mode="dry-run", evidence_dir=None,
                  now=None, sleep=time.sleep, email_wait_seconds=None, alerts=None,
-                 job_time_cap=None, hold_emails=None, urvenue=None, speakeasy=None):
+                 job_time_cap=None, hold_emails=None, urvenue=None, speakeasy=None, mrblack=None):
         self.api, self.ledger, self.mode = api, ledger, mode
         self.tao, self.drais = tao or TaoBooker(), drais or DraisBooker()
         self.urvenue = urvenue or UrvenueBooker()
         self.speakeasy = speakeasy or SpeakeasyBooker()
+        self.mrblack = mrblack or MrBlackBooker()
         self.evidence_dir = Path(evidence_dir or os.environ.get("AMY_WORKER_DIR", "/data/worker")) / "evidence"
         self.now, self.sleep = now or time.time, sleep
         self.email_wait = (int(os.environ.get("AMY_WORKER_EMAIL_WAIT_SECONDS", "900"))
@@ -871,6 +880,12 @@ class Worker:
             return []
 
     @staticmethod
+    def _is_mrblack_job(raw):
+        from config import rules
+        venues = [v for v in ((raw or {}).get("venues") or []) if v]
+        return bool(venues) and all(rules.is_mrblack_venue(v) for v in venues)
+
+    @staticmethod
     def _is_drais_email_job(raw, bookings):
         """True only when confirmations should use the Drai's email-only
         template. A closed / no-list Drai's night that fell back to a TAO
@@ -892,8 +907,9 @@ class Worker:
             raise Stop("close", reason)
         if reason:
             raise Stop("manual", reason)
-        self._check_guest_details(job, ref, token, raw)
         from config import rules
+        if not self._is_mrblack_job(raw):
+            self._check_guest_details(job, ref, token, raw)
         waiting = []
         self._booked_so_far = []
         try:
@@ -981,7 +997,11 @@ class Worker:
         if tickets_only:
             evidence["tickets_only"] = tickets_only
         skip_emails = bool((job.get("metadata") or {}).get("skip_emails") or self._add_night_meta(job))
-        if skip_emails:
+        mrblack_job = self._is_mrblack_job(raw)
+        if mrblack_job:
+            # Branded Scottsdale confirmation + team summary were already sent at intake (main.py).
+            reason = "Added to MrBlack by worker"
+        elif skip_emails:
             evidence["confirmation_deferred"] = True
             reason = "Added night; confirmation deferred"
         else:
@@ -1008,12 +1028,26 @@ class Worker:
     def _book_all_with_promoter(self, job, raw, *, rehearse, token=None, waiting=None):
         from config import rules
         from rules_engine import ActionNeeded, normalize_guest_request
-        try:
-            request = normalize_guest_request(raw)
-        except ActionNeeded as exc:
-            raise Stop("manual", exc.issue)
-        except (KeyError, ValueError, TypeError) as exc:
-            raise Stop("manual", f"Source request malformed ({exc})")
+        if self._is_mrblack_job(raw):
+            request = {
+                "name": (raw.get("name") or "").strip(),
+                "first_name": (raw.get("first_name") or "").strip(),
+                "last_name": (raw.get("last_name") or "").strip(),
+                "email": (raw.get("email") or "").strip(),
+                "phone": (raw.get("phone") or "").strip(),
+                "female_count": int(raw.get("female_count") or 0),
+                "male_count": int(raw.get("male_count") or 0),
+                "venues": [rules.scottsdale_venue([v]) or v for v in (raw.get("venues") or []) if v],
+                "start_date": raw.get("start_date"),
+                "end_date": raw.get("end_date") or raw.get("start_date"),
+            }
+        else:
+            try:
+                request = normalize_guest_request(raw)
+            except ActionNeeded as exc:
+                raise Stop("manual", exc.issue)
+            except (KeyError, ValueError, TypeError) as exc:
+                raise Stop("manual", f"Source request malformed ({exc})")
         self._job_raw = raw
         progress = ((job.get("metadata") or {}).get("progress") or {}).get("bookings") or {}
         self._progress_bookings = progress if isinstance(progress, dict) else {}
@@ -1107,7 +1141,9 @@ class Worker:
                 if item:
                     out.append(item)
                 continue
-            if rules.is_door_venue(venue):
+            if rules.is_mrblack_venue(venue):
+                item = self._book_mrblack(job["ref"], venue, night, request, rehearse, token)
+            elif rules.is_door_venue(venue):
                 night_date = date.fromisoformat(night)
                 short = "ZOUK" if rules.is_zouk(venue) else "Ghostbar"
                 if rules.venue_open_on(venue, night_date) is False:
@@ -1180,7 +1216,7 @@ class Worker:
     def _add_marquee_dayclub(self, ref, nights, request, rehearse, token, out):
         """Add Marquee Dayclub on each itinerary date it is open, through 2027-03-31."""
         from config import rules
-        if nights and all(rules.is_drais(v) or rules.is_door_venue(v) for v, _ in nights):
+        if nights and all(rules.is_drais(v) or rules.is_door_venue(v) or rules.is_mrblack_venue(v) for v, _ in nights):
             return
         dates = []
         for _, night in nights:
@@ -1848,6 +1884,35 @@ class Worker:
                 "screenshot_sha256": _sha256(result.get("screenshot"))}
         self._checkpoint(ref, token, key, {"state": "booked", "record": record, "meta": meta})
         return {"record": record, "meta": meta}
+
+    def _book_mrblack(self, ref, venue, night, request, rehearse, token):
+        import mrblack
+        key = night_key(ref, venue, night)
+        guest = {
+            "name": request.get("name") or "",
+            "first_name": request.get("first_name") or "",
+            "last_name": request.get("last_name") or "",
+            "email": request.get("email") or "",
+            "phone": request.get("phone") or "",
+            "female_count": int(request.get("female_count") or 0),
+            "male_count": int(request.get("male_count") or 0),
+        }
+        try:
+            rec = self.mrblack.book(venue, night, guest, ref=ref, rehearse=rehearse)
+        except mrblack.MrBlackError as exc:
+            raise Stop("manual", f"{venue} {night}: {exc}", kind="mrblack") from exc
+        if rehearse:
+            return {"record": rec, "meta": {"dry_run": True}}
+        if not rec or not rec.get("verified") or not rec.get("order_id"):
+            raise Stop("manual", f"{venue} {night}: MrBlack add did not return a verified reservation ID",
+                       kind="mrblack")
+        self.ledger.put(key, {"state": "verified", "record": rec, "meta": {}})
+        if token:
+            try:
+                self.api.update(ref, token, "progress", {"progress": {"bookings": {f"{venue}|{night}": rec}}})
+            except Exception:
+                log.warning("Could not save MrBlack progress for %s %s %s", ref, venue, night)
+        return {"record": rec, "meta": {}}
 
     def _book_speakeasy_liv(self, ref, venue, night, request, rehearse, token):
         """LIV Nightclub / LIV Beach on Speakeasy Manager (FOOTFALL LLC).

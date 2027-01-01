@@ -75,6 +75,7 @@ DEFAULT_ALERT_ENV = "/workspace/amy-worker/alert.env"
 # is notify-only today: this pattern never matches.
 NOTIFY_ONLY_RE = re.compile(r"(?!)")
 SCOTTSDALE_RE = re.compile(r"\b(riot house|almost famous|el hefe|cake)\b", re.I)
+NON_MRBLACK_SCOTTSDALE_RE = re.compile(r"\b(almost famous|cake)\b", re.I)
 NOT_POSTED_RE = re.compile(r"guest list not posted|no guest list posted", re.I)
 WORKER_ERROR_RE = re.compile(r"^\s*worker error\b", re.I)
 IGNORED_REASON_RE = re.compile(
@@ -138,7 +139,9 @@ def expected_hold(job):
     if NOT_POSTED_RE.search(reason) or IGNORED_REASON_RE.search(reason):
         return True
     venues = venues_of(raw)
-    if venues and all(NOTIFY_ONLY_RE.search(v) or SCOTTSDALE_RE.search(v) for v in venues):
+    if reason.startswith(("Scottsdale door-list venue", "Unspecified/unsupported venue")):
+        return True
+    if venues and all(NOTIFY_ONLY_RE.search(v) or NON_MRBLACK_SCOTTSDALE_RE.search(v) for v in venues):
         return True
     if COMPLETION_REFUSED_RE.search(reason) and has_verified_bookings(job.get("metadata")):
         return True

@@ -294,6 +294,31 @@ def handle_scottsdale_request(service, message_id, raw, dry_run):
         log.exception("%s: Scottsdale team summary send failed", message_id)
     if not sent_ok and not guest_held:
         return gmail_client.EXCEPTION_LABEL
+    if rules.is_mrblack_venue(canonical) and queue_service.enabled():
+        mrblack_raw = dict(raw)
+        mrblack_raw["venues"] = [canonical]
+        mrblack_raw["start_date"] = nights[0]
+        mrblack_raw["end_date"] = nights[-1]
+        mrblack_raw["female_count"] = f_cnt
+        mrblack_raw["male_count"] = m_cnt
+        if full_name and not mrblack_raw.get("name"):
+            mrblack_raw["name"] = full_name
+        if first_name and not mrblack_raw.get("first_name"):
+            mrblack_raw["first_name"] = first_name
+        if last_name and not mrblack_raw.get("last_name"):
+            mrblack_raw["last_name"] = last_name
+        mrblack_raw.setdefault("authorization", "YES")
+        mrblack_raw.setdefault("submitted_at", datetime.now(PHOENIX).isoformat())
+        try:
+            row = queue_service.enqueue(message_id, mrblack_raw)
+            log.info("%s: enqueued MrBlack job for %s (%s, state=%s)",
+                     message_id, canonical, date_lbl, (row or {}).get("state"))
+        except Exception:
+            log.exception("%s: failed to enqueue MrBlack job for %s", message_id, canonical)
+            _finish_email_only_ledger(
+                message_id, ok=True, name=full_name, email=email, venue=canonical,
+                dates=nights, order_id=order_id)
+        return gmail_client.PROCESSED_LABEL
     _finish_email_only_ledger(
         message_id, ok=True, name=full_name, email=email, venue=canonical,
         dates=nights, order_id=order_id)

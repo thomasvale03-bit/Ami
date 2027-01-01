@@ -137,7 +137,9 @@ class HandleMessageTests(unittest.TestCase):
         self.assertEqual(len(sent), 2)
         self.assertIn("You're on the list: Riot House", sent[0][0][3])
         self.assertTrue(sent[1][0][3].startswith("Signed up: "))
-        self.assertEqual(enqueued, [])
+        # Dec 31 2026: Riot House (MrBlack) now enqueues for the PC other-venues worker.
+        self.assertEqual(len(enqueued), 1)
+        self.assertEqual(enqueued[0][0][1]["venues"], ["Riot House"])
 
     def test_posh_scottsdale_confirms_despite_recurring_date_review(self):
         """Wajhee-style recurring_guess_needs_review must not block the confirmation."""

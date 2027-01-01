@@ -672,6 +672,15 @@ SCOTTSDALE_VENUES = [
     "Maya Dayclub",
 ]
 
+# Scottsdale venues added automatically to MrBlack (themrblack.com) by the PC
+# other-venues worker (Tom, Dec 31 2026).
+MRBLACK_VENUES = frozenset({"Riot House", "El Hefe"})
+
+
+def is_mrblack_venue(name):
+    """True when `name` is a Scottsdale venue managed on MrBlack (Riot House, El Hefe)."""
+    return scottsdale_venue([name]) in MRBLACK_VENUES
+
 
 def scottsdale_venue(venues):
     """Return the canonical Scottsdale venue name if any venue in `venues` is a
